@@ -1,0 +1,291 @@
+# AGENTS.md
+
+本文件写给在 SSHAI 仓库里工作的编码代理。目标不是描述理想架构，而是规定哪些事不能做、接口从哪里来、做完什么才算完成。
+
+## 1. 开始前
+
+按顺序读：
+
+1. `PRD.md`：产品行为、安全要求、验收标准
+2. `contract.md`：Tauri command、事件、错误码、审批和审计语义
+3. `src/bindings.ts`：TypeScript 类型和调用入口
+4. `README.md`：当前环境、构建命令、已知限制
+
+冲突处理：
+
+1. 安全约束优先于功能便利。
+2. `contract.md` 和 Rust 类型优先于前端假设。
+3. PRD 与契约冲突时，以契约为准处理 IPC，同时把 PRD 的意图反馈给维护者。
+4. 不确定时停下来列问题，不要自行发明 command、事件、字段或错误码。
+
+## 2. 当前状态
+
+这份表必须随代码更新。不要假设表里写“未实现”的东西已经能用。
+
+| 能力 | 现状 |
+|---|---|
+| IPC 契约与 bindings 生成 | 已接入 tauri-specta；`src/bindings.ts` 是生成文件（29 命令 / 3 事件 / 42 错误码），用 `cargo run --bin export_bindings` 更新 |
+| Tauri 命令面 | 29 个契约命令全部注册；未实现者返回 `unavailable`，`approval_decide` 的 stub 不可能返回 approved |
+| SSH 连接、密码/私钥认证、known_hosts | 原型 `ssh_*` 5 个命令已移出注册表；`src-tauri/src/legacy/` 不参与编译；契约版本未实现 |
+| PTY、输入、resize、ack、背压、detach | 原型已移出注册表；契约版本未实现 |
+| 主机 CRUD、凭据 | 前端应用外壳和主机元数据页（列表/新增/编辑/删除）已接入 mock；凭据输入与连接流程未实现；Rust 未实现（stub） |
+| 会话列表、重连 | Rust 未实现（stub）；mock 有重连与失效路径；重连排到 P2 |
+| AI 对话、流式、工具调用 | 已有固定场景 mock 和流顺序 guard；没有 LLM 调用，Rust 未实现 |
+| 审批、原生确认 | 已有纯展示审批卡片、runtime 容器、mock 拦截与独立模拟系统确认；真实审批和 Rust 原生确认未实现 |
+| 审计、哈希链、命令加密 | 已有只读 mock handler 和模拟校验；没有真实存储、加密或 HMAC 实现 |
+| 设置、BYOK、Ollama | 已有 mock handler，仅配置布尔值；Rust 未实现 |
+| 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 因 `REAL_CONTRACT_READY=false` 失败关闭 |
+| 前端状态管理 | Zustand 已有 runtime / hosts store 和模拟确认；终端、AI、审批、审计、设置领域 store 未实现 |
+| 测试框架 | 已接入 Vitest + Testing Library；`pnpm test` 运行 runtime / mock / 审批 / 主机页 / 契约清单测试 |
+| Rust 测试 | `cargo test --lib` 可运行（`build.rs` 为测试目标补 Common Controls 清单，修复 0xc0000139） |
+| CSP | `tauri.conf.json` 里为 `null`，发布前必须修 |
+
+现有 `src/lib/api.ts` 是原型期的手写 invoke 封装，属于遗留代码。新功能不要继续往里加函数；迁移到 `src/lib/runtime/` 和 `src/bindings.ts`。
+
+Runtime 基础模块的独立开发入口是 `/runtime.html`（`pnpm dev:runtime`）。主应用 `App.tsx` 现在使用同一 runtime 选择，默认页面是主机元数据页；它仍不是完整产品验收入口。`src/lib/runtime/real.ts` 中 `REAL_CONTRACT_READY` 当前为 false；必须由后续后端契约交付和真实验证后才能开放，不可用环境变量绕过。
+
+主机页只管理 `HostSummary` / `HostInput` 元数据，不收集密码、口令或私钥内容。新增、编辑、删除均由 mock 后端校验；真实后端未实现前，主机页只在 mock 模式可用，real 模式失败关闭。旧 `AppPrototype.tsx`、`ConnectPanel.tsx`、`TerminalView.tsx` 和 `src/lib/api.ts` 保留为未挂载的迁移参考，不要重新路由到它们。
+
+范围授权复用语义已定稿（契约 v1.1 §9.3）：范围命中不弹原生确认框，但后端必须完成全量复算（能力集合、目标类别、风险上限、会话代际、15 分钟 TTL）。mock 仍不复用范围，因此“范围命中”场景只能在 Rust 侧验收，前端不得据此声称通过。
+
+审批卡片只接收 `CommandProposal` / `HostSummary` 和 runtime client。它只显示后端返回的 `RiskAssessment` 与 `allowedDecisions`，提交枚举决策；本地结果仅用于展示，不缓存为执行授权。运行时验证入口 `/runtime.html` 已改为先生成提议、再由用户点击审批卡片，最后进入“模拟系统确认”，不再自动调用 `approval_decide`。
+
+遗留阻断项仍包括 `src/lib/api.ts` 裸 invoke、`ConnectPanel` 受控秘密输入、组件直接监听，以及 `csp: null`。这些遗留文件已不在主入口挂载，但仍在仓库中；清单测试对它们标注迁移债务。全项目“无裸 invoke”与生产安全验收仍未满足。
+
+## 3. 角色边界
+
+### 前端代理
+
+负责：
+
+- React 组件、页面视图、Zustand 状态
+- 终端渲染、输入、resize、复制粘贴、背压
+- AI 对话展示、工具调用卡片、审批交互
+- 主机列表和表单
+- 加载、空、错误、断线四态
+- mock adapter 和前端测试
+
+不负责：
+
+- SSH、命令执行、策略、凭据存储、审计写入、LLM 调用
+- 任何“前端预览执行”
+- 修改 Rust 命令或生成 bindings
+
+### 后端代理
+
+负责：
+
+- russh 连接池、PTY、命令执行、Agent 工具循环
+- 策略引擎、审批拦截、原生确认
+- 审计存储、哈希链、命令加密、脱敏
+- 钥匙串、Tauri command、事件、tauri-specta
+- Rust 单元测试和集成测试
+
+不负责：
+
+- React 组件和前端状态
+- 在 webview 里做最终安全判断
+
+## 4. 安全红线
+
+违反以下任一条，功能算未完成。
+
+1. 不把终端原始输出、AI 流式内容、密码、口令、私钥、API Key 写入 localStorage、sessionStorage、IndexedDB、Cookie、URL、窗口标题、日志或控制台。
+2. 密码、口令、API Key 输入使用非受控组件或 ref，不进入 React state 和 Zustand。提交、取消、卸载时清空。
+3. 私钥内容永远不进入 webview。前端只传路径；口令只作为一次性 `CredentialInput` 传给 Rust。
+4. 组件、store、测试里不允许出现裸 `invoke("...")`。只能通过 `src/bindings.ts` 和 `src/lib/runtime/real.ts`。
+5. 不实现任何前端命令执行，即使叫“预览”“试运行”“只读执行”也不行。
+6. 不缓存“已批准”状态用于自动执行。每次执行由后端重新校验。
+7. 审批 UI 只渲染后端返回的 `allowedDecisions`。前端不自行添加或隐藏安全相关按钮之外的决策。
+8. 高危和严重命令不提供“本对话同类”按钮。原生确认只由 Rust 发起。
+9. 不提供“全部自动批准”“关闭审批”“信任所有命令”之类设置。
+10. 不把 AI 文本、工具结果或终端输出塞进 `innerHTML` 或 `dangerouslySetInnerHTML`。不自动打开链接、加载图片或 iframe。
+11. 不把终端标题、OSC 52 剪贴板请求或超链接点击当作可信 UI 动作。粘贴多行内容要确认。
+12. 不手改 `src/bindings.ts` 的生成部分。契约变更先改 Rust 和 `contract.md`。
+13. 不新增 command、event、错误码或字段而不更新契约。缺接口时先列需求。
+14. 不削弱 CSP、Tauri capability 或 release 构建的 devtools 限制。
+15. 不默认开启遥测、崩溃上报或把上下文发到第三方。远程模型的使用必须在设置页说明。
+16. Mock 不得执行真实命令、保存真实秘密或写持久化 storage。
+
+## 5. 契约变更流程
+
+1. 在 `contract.md` 写清新增或修改的 command、入参、返回、错误、事件和阶段。
+2. Rust 侧定义类型和命令，加参数校验、权限检查和测试。
+3. 用 tauri-specta 导出 `src/bindings.ts`；确认 diff 只包含预期变化。
+4. 更新 mock adapter 和契约清单测试。
+5. 前端消费新 bindings。禁止在前端先写死 command 名字等后端。
+6. 破坏性变更提升契约版本，更新 PRD、AGENTS 状态表和迁移说明。
+7. 如果当前任务只需要前端，而契约缺接口：提交一份“需要的接口”清单，不要用假数据绕过安全路径。
+
+生成 bindings 后，文件头保留“自动生成，不要手改”。如果生成器和 Channel 支持不兼容，手写的薄封装只能放在 `src/lib/runtime/`，并在契约测试里覆盖，不要混进生成文件。
+
+## 6. 前端结构约定
+
+### 6.1 分层
+
+```text
+src/
+  bindings.ts              生成的 IPC 类型和调用（唯一协议入口）
+  lib/
+    runtime/
+      types.ts               BackendClient 接口，命令 + 事件订阅
+      real.ts                调用 bindings 的 Tauri 实现
+      mock.ts                内存 mock 实现
+      index.ts               按环境选择 real 或 mock
+    errors.ts                错误码到用户文案的映射
+    redaction.ts             仅用于展示层兜底，不替代后端脱敏
+  stores/                    Zustand store，按领域拆分
+  components/                可复用展示组件，不直接调用 runtime
+  pages/                     页面级组件，组合 store 和展示组件
+  App.tsx                    路由和全局布局
+```
+
+规则：
+
+- 组件只读 store 和 props，不直接 `invoke`，也不直接 `listen`。
+- 事件订阅集中在 store 初始化或 `lib/runtime`，组件不各自注册全局事件。
+- 终端是例外：xterm 实例可以持有 terminal channel，但通道创建和 ack 通过 runtime。
+- mock 和 real 实现同一个 `BackendClient` 接口。接口变化时两边一起改，类型检查必须失败在编译期而不是运行期。
+
+### 6.2 状态管理
+
+- 用 Zustand，不用 Redux，也不把服务端数据复制成第二份全局状态。
+- 每个领域一个 store：`hosts`、`sessions`、`terminal`、`chat`、`approvals`、`audit`、`settings`。
+- 终端字节流不进 Zustand。xterm 自己维护缓冲，store 只存 attachment 元数据和连接状态。
+- AI 流式文本按帧合并后写入 store，避免每个 delta 触发一次全局渲染。
+- 秘密永不进入 store。凭据只以 `configured`、`persisted` 布尔值出现。
+- 审批状态以后端事件为准。store 里的 `pending` 只是展示副本，不构成执行授权。
+
+### 6.3 组件交付顺序
+
+一次只交付一个页面或模块。先给结构，再给代码。
+
+每次交付前先说明：
+
+1. 页面或模块名，以及它属于哪个阶段。
+2. 组件树，标出容器组件和展示组件。
+3. 依赖的 command、event、store 字段和类型。
+4. 加载、空、错误、断线四态怎么表现。
+5. 本次不做什么，避免范围蔓延。
+
+推荐顺序：
+
+1. 应用外壳、导航、runtime 选择、错误提示
+2. 主机列表和主机表单
+3. 凭据输入和连接流程
+4. 终端视图和背压
+5. AI 对话和工具调用
+6. 审批卡片和原生确认结果展示
+7. 审计列表、详情、校验
+8. 设置页
+9. 断线重连和全局状态打磨
+
+### 6.4 组件规则
+
+- 展示组件不调用 runtime，不读全局 store，只接收 props 和回调。
+- 容器组件负责取数、订阅和错误映射。
+- 审批按钮只根据 `risk.allowedDecisions` 渲染。不要写 `if (risk.level !== "critical")` 之类的本地推断。
+- 命令和结果预览用 `<pre>` 或等宽文本渲染，保留换行，不解析 HTML。
+- 密码、口令、API Key 输入用非受控组件；提交后清空 DOM 值和 ref。
+- 对话框使用原生 `<dialog>` 或可访问性合格的自建组件，带焦点陷阱和 Esc 行为。
+- 所有异步操作有进行中状态，防止重复提交。
+- 不在渲染函数里创建 channel 或订阅事件。
+
+## 7. 测试门槛
+
+新功能没有对应测试，不算完成。
+
+### 7.1 前端必须覆盖
+
+- 高危提议：不渲染范围授权按钮；直接调用 scope 得到 `decisionNotAllowed`。
+- 拒绝路径：拒绝后不出现执行中状态，审计视图出现提议和审批记录。
+- 原生确认：allowOnce 在确认前不显示“执行中”；取消后显示已拒绝。
+- 断线重连：断线横幅出现、输入禁用、重连后新 session、旧审批和待决提议失效。
+- Mock 全流程：新增主机、连接、未知主机确认、终端输入、AI 提议、审批、审计。
+- 秘密处理：凭据输入提交后 DOM 值清空；storage 和 console 断言没有秘密。
+- 终端背压：ack 累计、1 MiB 窗口、超时关闭。
+- AI 事件顺序：重复 seq 忽略、乱序忽略、`runFinished` 只处理一次。
+- 契约清单：bindings 里每个 command 在 mock 中有 handler；`src` 下没有裸 `invoke`。
+
+### 7.2 后端必须覆盖
+
+- 策略：高危和未知命令的 `allowedDecisions` 不含 scope；拒绝路径不执行。
+- 审批：过期、重复决策、不同决策、命令哈希变化、原生确认取消。
+- 范围授权：键派生、TTL、重连清除、高危不命中。
+- 终端：背压窗口、ack 超时、通道断开、PTY 替换。
+- 审计：哈希链、密文、篡改检测、密钥不可用。
+- 脱敏：密钥、token、控制字符、超长结果。
+- 主机密钥：未知主机挑战、变化硬拒绝。
+
+### 7.3 手工验收
+
+每个阶段结束至少手工走一遍 `PRD.md` §11.2 的对应条目。Mock 全流程必须在真实后端未启动时也能跑通。
+
+## 8. 常用命令
+
+以 `README.md` 和 `package.json` 为准。当前仓库：
+
+```bash
+pnpm install
+pnpm dev            # Vite 前端
+pnpm dev:runtime    # 独立 runtime / mock 验证入口，仅开发构建
+pnpm typecheck      # 前端严格类型检查
+pnpm test           # runtime / mock / 模拟确认测试
+pnpm test:watch     # 交互式测试
+pnpm tauri dev      # 桌面应用
+pnpm build          # 前端类型检查与构建
+pnpm tauri build    # 桌面打包
+```
+
+Rust 侧在 `src-tauri/`：
+
+```bash
+cargo check
+cargo test
+cargo clippy -- -D warnings
+cargo fmt --check
+```
+
+新增脚本时同步更新本节和 README。不要假设 CI 已经存在。
+
+## 9. 完成定义
+
+一个任务算完成，需要同时满足：
+
+1. 行为符合 `PRD.md` 和 `contract.md`，没有新增未记录的协议面。
+2. 安全红线全部满足，审批、秘密、终端输出、AI 文本四类检查有测试或明确的手工验证记录。
+3. 加载、空、错误、断线四态有实现，不只是 happy path。
+4. 类型检查通过：`pnpm exec tsc --noEmit`，Rust 侧 `cargo check`。
+5. 相关测试通过，新增测试覆盖本次行为。
+6. 没有把秘密、终端原文或 AI 原文写进 storage、日志、URL 或控制台。
+7. 没有修改与任务无关的文件；没有顺手重构。
+8. 更新了受影响的文档：契约、状态表、README、迁移说明。
+9. 交付说明写清：改了什么、没做什么、怎么验证、剩余风险。
+
+## 10. 交付说明模板
+
+```text
+模块：
+阶段：
+组件结构：
+依赖的 command / event / store：
+本次实现：
+本次未实现：
+验证方式：
+剩余风险：
+```
+
+不要用“已完成”“没问题”代替上面的内容。
+
+## 11. 常见错误
+
+- 先写 UI 再补接口，导致前端出现不存在的 command。
+- 把 `approval_decide` 写成 `approve: boolean`。
+- 在组件里缓存 `approved` 后直接执行，绕过后端复算。
+- 用子串黑名单判断危险命令。
+- 把终端输出拼进错误消息或日志。
+- 把 API Key 存在 Zustand 里方便“重试”。
+- Mock 里直接 `setTimeout` 模拟批准，跳过原生确认。
+- 断线后复用旧 `sessionId` 和旧授权范围。
+- 为了“体验流畅”加自动重连和自动重试执行。
+- 把生成文件 `src/bindings.ts` 当手写文件改。

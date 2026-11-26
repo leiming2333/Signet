@@ -1,0 +1,15 @@
+# Normalize line endings for every text file so Windows checkouts do not
+# rewrite the whole tree as CRLF diffs.
+* text=auto eol=lf
+
+# Binary assets must never be line-ending converted.
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+
+# Generated file: committed for review, but never merged by hand.
+src/bindings.ts linguist-generated=true

@@ -1,0 +1,215 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { HostInput } from "../bindings";
+import { createMockRuntime, type MockRuntime } from "../lib/runtime/mock";
+import { useHostsStore } from "../stores/hosts";
+import { useRuntimeStore } from "../stores/runtime";
+import HostsPage from "./HostsPage";
+
+const baseInput: HostInput = {
+  label: "测试主机",
+  host: "test.example",
+  port: 22,
+  username: "tester",
+  authKind: "privateKey",
+  keyPath: "~/.ssh/test-fixture",
+};
+
+function install(runtime: MockRuntime) {
+  useRuntimeStore.setState({
+    status: "ready",
+    error: null,
+    runtime: {
+      mode: "mock",
+      client: runtime.client,
+      mockConfirmation: runtime.confirmation,
+      mockControls: runtime.controls,
+    },
+  });
+}
+
+describe("HostsPage", () => {
+  let runtime: MockRuntime;
+
+  beforeEach(() => {
+    useRuntimeStore.getState().dispose();
+    useHostsStore.getState().reset();
+    runtime = createMockRuntime({ seed: false, development: true });
+    install(runtime);
+  });
+
+  afterEach(() => {
+    useRuntimeStore.getState().dispose();
+    useHostsStore.getState().reset();
+    vi.restoreAllMocks();
+  });
+
+  it("shows the empty state and adds a host without any credential field", async () => {
+    const user = userEvent.setup();
+    const view = render(<HostsPage />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+
+    await user.click(screen.getByRole("button", { name: "添加主机" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加主机" });
+    expect(within(dialog).queryByLabelText(/密码/)).not.toBeInTheDocument();
+    expect(view.container.querySelector('input[type="password"]')).toBeNull();
+
+    await user.type(within(dialog).getByLabelText("名称"), "新主机");
+    await user.type(within(dialog).getByLabelText("主机地址"), "new.example");
+    await user.clear(within(dialog).getByLabelText("端口"));
+    await user.type(within(dialog).getByLabelText("端口"), "2222");
+    await user.type(within(dialog).getByLabelText("用户名"), "alice");
+    await user.type(within(dialog).getByLabelText("私钥路径"), "~/.ssh/alice");
+
+    await user.click(within(dialog).getByRole("button", { name: "添加主机" }));
+    const card = await screen.findByRole("article", { name: "主机 新主机" });
+    expect(within(card).getByText("alice@new.example:2222")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("validates required metadata before calling the backend", async () => {
+    const user = userEvent.setup();
+    render(<HostsPage />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+    await user.click(screen.getByRole("button", { name: "添加主机" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加主机" });
+    await user.click(within(dialog).getByRole("button", { name: "添加主机" }));
+    expect(within(dialog).getByText("请填写主机名称。")).toBeInTheDocument();
+    expect(within(dialog).getByText("请填写主机地址。")).toBeInTheDocument();
+    expect(within(dialog).getByText("请填写用户名。")).toBeInTheDocument();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("edits a host after reading its detail from the backend", async () => {
+    const user = userEvent.setup();
+    await runtime.client.commands.hostsCreate(baseInput);
+    render(<HostsPage />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+    await user.click(within(card).getByRole("button", { name: "编辑" }));
+    const dialog = await screen.findByRole("dialog", { name: "编辑主机" });
+    const label = within(dialog).getByLabelText("名称");
+    expect(label).toHaveValue("测试主机");
+    await user.clear(label);
+    await user.type(label, "更新后的主机");
+    await user.click(within(dialog).getByRole("button", { name: "保存修改" }));
+    await screen.findByRole("article", { name: "主机 更新后的主机" });
+    expect(screen.queryByRole("article", { name: "主机 测试主机" })).not.toBeInTheDocument();
+  });
+
+  it("confirms before deleting and reports the empty state afterwards", async () => {
+    const user = userEvent.setup();
+    await runtime.client.commands.hostsCreate(baseInput);
+    render(<HostsPage />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+    await user.click(within(card).getByRole("button", { name: "删除" }));
+    const dialog = await screen.findByRole("dialog", { name: "删除主机" });
+    await user.click(within(dialog).getByRole("button", { name: "删除主机" }));
+    await screen.findByRole("heading", { name: "还没有主机" });
+  });
+
+  it("keeps the host and shows hostInUse when deletion is refused", async () => {
+    const user = userEvent.setup();
+    const host = await runtime.client.commands.hostsCreate(baseInput);
+    const challenge = await runtime.client.commands.sessionConnect(host.hostId);
+    if (challenge.status !== "hostKeyChallenge") throw new Error("Expected mock challenge");
+    await runtime.client.commands.sessionResolveHostKey(challenge.challenge.challengeId, "trustAndSave");
+
+    render(<HostsPage />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+    await user.click(within(card).getByRole("button", { name: "删除" }));
+    const dialog = await screen.findByRole("dialog", { name: "删除主机" });
+    await user.click(within(dialog).getByRole("button", { name: "删除主机" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("主机仍有活动会话");
+    expect(within(alert).getByText("错误码：hostInUse")).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "主机 测试主机" })).toBeInTheDocument();
+  });
+
+  it("shows a disconnected state without offering automatic reconnect", async () => {
+    const host = await runtime.client.commands.hostsCreate(baseInput);
+    const challenge = await runtime.client.commands.sessionConnect(host.hostId);
+    if (challenge.status !== "hostKeyChallenge") throw new Error("Expected mock challenge");
+    const accepted = await runtime.client.commands.sessionResolveHostKey(challenge.challenge.challengeId, "trustAndSave");
+    if (accepted.status !== "connected") throw new Error("Expected mock session");
+
+    render(<HostsPage />);
+    const connectedCard = await screen.findByRole("article", { name: "主机 测试主机" });
+    expect(within(connectedCard).getByText("已连接")).toBeInTheDocument();
+
+    runtime.controls?.disconnect(accepted.session.sessionId);
+    await act(async () => {
+      await useHostsStore.getState().load();
+    });
+
+    const disconnectedCard = screen.getByRole("article", { name: "主机 测试主机" });
+    expect(within(disconnectedCard).getByText("已断开")).toBeInTheDocument();
+    expect(within(disconnectedCard).queryByRole("button", { name: /重连/ })).not.toBeInTheDocument();
+    expect(within(disconnectedCard).getByText("连接流程未接入本页")).toBeInTheDocument();
+  });
+
+  it("fails closed with a runtime error and offers retry", () => {
+    useRuntimeStore.setState({
+      status: "error",
+      runtime: null,
+      error: {
+        title: "所需能力暂不可用",
+        recovery: "检查依赖和后端契约是否就绪；审批不会因此自动放行。",
+        code: "unavailable",
+        retryable: true,
+        field: null,
+        retryAfterMs: null,
+      },
+    });
+    render(<HostsPage />);
+    const alert = screen.getByRole("alert");
+    expect(within(alert).getByRole("heading", { name: "所需能力暂不可用" })).toBeInTheDocument();
+    expect(within(alert).getByText("错误码：unavailable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试初始化" })).toBeInTheDocument();
+    expect(screen.queryByRole("article")).not.toBeInTheDocument();
+  });
+
+  it("shows a loading state before the runtime is ready", () => {
+    useRuntimeStore.setState({ status: "idle", runtime: null, error: null });
+    render(<HostsPage />);
+    expect(screen.getByRole("heading", { name: "加载中" })).toBeInTheDocument();
+    expect(screen.getByText("正在初始化运行时。Mock 模式不会执行真实命令。")).toBeInTheDocument();
+  });
+
+  it("does not submit a second mutation while one is in flight", async () => {
+    await runtime.client.commands.hostsCreate(baseInput);
+    render(<HostsPage />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+    await userEvent.setup().click(within(card).getByRole("button", { name: "删除" }));
+    const dialog = await screen.findByRole("dialog", { name: "删除主机" });
+    const confirm = within(dialog).getByRole("button", { name: "删除主机" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await screen.findByRole("heading", { name: "还没有主机" });
+    expect(useHostsStore.getState().hosts).toHaveLength(0);
+  });
+
+  it("does not write to storage or the console", async () => {
+    const user = userEvent.setup();
+    const storage = vi.spyOn(Storage.prototype, "setItem");
+    const log = vi.spyOn(console, "log");
+    const error = vi.spyOn(console, "error");
+    render(<HostsPage />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+    await user.click(screen.getByRole("button", { name: "添加主机" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加主机" });
+    await user.type(within(dialog).getByLabelText("名称"), "无写入主机");
+    await user.type(within(dialog).getByLabelText("主机地址"), "quiet.example");
+    await user.type(within(dialog).getByLabelText("用户名"), "quiet");
+    await user.type(within(dialog).getByLabelText("私钥路径"), "~/.ssh/quiet");
+    await user.click(within(dialog).getByRole("button", { name: "添加主机" }));
+    await screen.findByRole("article", { name: "主机 无写入主机" });
+    expect(storage).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    storage.mockRestore();
+    log.mockRestore();
+    error.mockRestore();
+  });
+});

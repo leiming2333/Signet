@@ -1,0 +1,622 @@
+# SSHAI IPC 契约 v1.2
+
+- 状态：目标契约，Phase 0 基线
+- 契约版本：v1.2（对 v1 的修订；v1.1 为语义澄清，v1.2 为生成器落地修订）
+- 日期：2026-11-25
+- 适用版本：SSHAI 0.1.x
+- 权威来源：`src-tauri` 中的 Rust 类型、命令实现和 tauri-specta 导出结果
+- 前端入口：`src/bindings.ts`
+
+这版契约描述目标行为。Rust 侧已注册本契约全部 29 个命令与 3 个事件，但只有命令面、类型、错误模型和 bindings 生成完成交付；主机存储、SSH、终端、审批、审计、AI 的实现仍按阶段推进，未实现者返回 `unavailable`。实现状态见 §14。
+
+### 变更记录
+
+**v1.1（2026-11-25，兼容修订，未修改既有命令名、入参名或错误码集合）**
+
+1. §9.2 / §9.3：明确原生确认只用于「首次执行授权」和「范围授权的创建」。命中已有范围授权时不弹框，但必须完成同等强度的复算与校验。
+2. §5.4：`ApprovalResult.confirmedBy` 增加 `conversationScope`。此前类型无法表达「范围命中直接批准」，属于类型缺口。
+3. §6.3：`session_connect` 对已连接主机幂等返回既有 `SessionInfo`；`Connecting` 状态返回 `sessionBusy`。
+4. §5.2：known_hosts 的权威存储改为应用数据库，`trustAndSave` 时 best-effort 同步到用户 `known_hosts`；密钥变化的恢复路径固定为「删除主机后重新添加并信任」。
+5. §10.4：新增内部截断锚点 `audit.head`；`audit_verify` 的 `firstBrokenSeq` 允许指向库中已不存在的序号。
+6. §4：`CommandError` 固定为 `code` / `message` / `retryable` / `details` 四字段；未知主机通过 `SessionConnectResult` 表达，不允许再使用原型期的 `fingerprint`、`hostKey` 字段或契约外错误码。
+7. §14：新增阶段 1 后端交付约定（29 命令全注册、未实现返回 `unavailable`）。
+
+修订后 `src/bindings.ts` 只需同步 `ApprovalResult.confirmedBy` 一处类型；其余为语义澄清，类型形状不变。
+
+**v1.2（2026-11-25，生成器落地修订。IPC 命令名、参数名、事件名、错误码集合均未变，变化只发生在生成器产出的 TypeScript 包装形状）**
+
+1. `src/bindings.ts` 不再是手写预览，改由 tauri-specta 2.0.0-rc.29 / specta rc.28 生成，文件头为生成器标记。重新生成命令：`cargo run --bin export_bindings`（工作目录 `src-tauri`）。禁止手改。
+2. 无返回值命令（`hosts_delete`、`terminal_write`、`session_close` 等）的 Promise 解析为 `null`，不再是 `void`。前端 mock 需要返回 `null`。
+3. `events.*.listen(cb)` 的回调收到完整 Tauri 事件对象 `{ event, id, payload }`，不再是单独的 payload。取出 `payload` 由 `src/lib/runtime/real.ts` 的适配层负责，组件和 store 仍然只看到契约载荷类型。
+4. 每个生成的命令多一个末尾可选参数 `options?: InvokeOptions`；调用方可以忽略。
+5. 类型不再分 `_Serialize` / `_Deserialize` 两套，导出单一类型名，与前端现有 import 一致。
+6. 前端迁移清单（3 项，必须与 v1.2 同批合入）：`mock.ts` 的 void 命令改 `null`；`real.ts` 与 `mock.ts` 的事件适配改为解包 `payload`；`terminal.test.ts` 与 `RuntimeHarness.tsx` 的模拟事件按 `Event<T>` 形状构造。
+
+不提升主版本的理由：SSH/IPC 语义没有变化，破坏面只在前端适配层，且 `real.ts` 是契约允许的薄适配位置（§1.6）。
+
+## 1. 契约地位与变更规则
+
+1. Rust 类型和命令实现是唯一权威。`contract.md` 说明语义，`src/bindings.ts` 说明 TypeScript 形状。
+2. 前端不得自行发明 command、event、错误码或字段。缺接口时先列出需要补充的内容，等 Rust 侧确认。
+3. 契约变更顺序：先改 Rust 类型和实现，再重新生成 bindings，最后改前端。不能先在前端写 `invoke("new_command")`。
+4. tauri-specta 接入后，`src/bindings.ts` 由生成器覆盖，任何人不得手改。生成后如果发现类型不对，改 Rust，不要改生成文件。
+5. 破坏性变更提升契约主版本，并在本文档顶部记录。新增可选字段、增加错误码属于兼容变更。
+6. 前端只能通过 `src/bindings.ts` 和 `src/lib/runtime/real.ts` 调用 Tauri。组件、store、测试里都不允许出现裸 `invoke`。
+
+## 2. 威胁模型
+
+### 2.1 信任边界
+
+受信任：
+
+- Rust 核心进程、策略引擎、审批拦截、审计写入
+- 操作系统钥匙串
+- 本地 SQLite 文件及其加密密钥（前提是钥匙串未被攻破）
+
+不受信任：
+
+- Webview 渲染层。它可能被 XSS、恶意依赖、调试工具或用户脚本控制。
+- LLM 输出。模型可能被提示注入、幻觉或主动生成危险命令。
+- 终端输出、SSH 服务器 banner、工具返回内容。可能包含控制字符、伪造提示、密钥或二进制数据。
+- AI 对话文本、命令提议卡片里的说明文字。
+- 首次连接时的主机公钥。TOFU 需要用户核对指纹后才能信任。
+
+### 2.2 被绕过时会发生什么
+
+- Webview 被控制后，可以调用任何已注册的 Tauri command，也可以伪造 `approval_decide` 的参数。
+- 但不能读取钥匙串里的私钥、密码或 API Key。
+- 不能绕过 Rust 侧的策略复算、审批状态检查和高危原生确认。
+- 可以直接向交互式终端写入字符。这是终端通道的固有风险，见 §11。
+- 可以伪造 UI 文案，让用户以为某条命令风险很低。原生确认框由 Rust 生成，不使用 webview 传入的说明。
+
+### 2.3 不在范围内
+
+- 操作系统或 SSHAI 二进制被攻破
+- 能读取当前用户钥匙串的本地攻击者
+- 物理访问、内存抓取、侧信道
+- SSH 协议本身的密码学缺陷
+- 用户主动批准了一条危险命令
+
+## 3. 传输约定
+
+- Tauri 2 `invoke`，命令名 snake_case，例如 `hosts_list`。
+- JavaScript 调用参数使用 camelCase，例如 `hostId`。
+- Rust 结构体统一 `#[serde(rename_all = "camelCase")]`。
+- 命令返回 `Result<T, CommandError>`，bindings 使用 `ErrorHandlingMode::Throw`，Promise 拒绝值是 `CommandError`。
+- 时间使用 UTC RFC3339，带毫秒，例如 `2026-11-25T08:30:00.000Z`。
+- ID 使用 UUID v4 字符串。前端不得解析 ID 内容，只把它当不透明标识。
+- `Option<T>` 序列化为 `null`；输入里的可选字段可以省略，后端按 `null` 处理。
+- 除 `CredentialInput`、`settings_set_api_key` 的参数外，任何请求、响应、事件都不得携带秘密。
+
+### 3.1 输入限制
+
+| 字段 | 限制 |
+|---|---|
+| host label | 1–64 字符，去首尾空白后不能为空 |
+| host | 1–255 字符，IPv4、IPv6 或域名，不能含空白 |
+| username | 1–64 字符 |
+| port | 1–65535 |
+| keyPath | `privateKey` 认证必填，绝对路径或以 `~/` 开头 |
+| password / passphrase | 1–4096 字符 |
+| API Key | 1–8192 字符 |
+| 对话文本 | 1–65536 字符，UTF-8 |
+| 终端写入 | 1–65536 字节，UTF-8 |
+| cols / rows | cols 20–1000，rows 5–500 |
+| 审计分页 | limit 1–100，默认 50 |
+| 终端输出块 | 单块不超过 32 KiB |
+| 终端未确认窗口 | 1 MiB |
+| 审批有效期 | 120 秒 |
+
+后端必须重新校验并截断越界值，不能信任前端的 clamp。
+
+## 4. 错误模型
+
+```ts
+type CommandError = {
+  code: ErrorCode;
+  message: string;
+  retryable: boolean;
+  details?: Record<string, string | number | boolean | null>;
+};
+```
+
+`message` 由后端生成，面向用户，中文，不能包含密码、私钥、API Key、完整终端输出或内部堆栈。`details` 只允许放 `hostId`、`sessionId`、`proposalId`、`field`、`authKind`、`retryAfterMs` 这类定位信息。
+
+前端按 `code` 决定重试、跳转设置、重新输入凭据或直接显示错误。不能把 `message` 当程序分支依据。
+
+`CommandError` 只有 `code`、`message`、`retryable`、`details` 四个字段。主机公钥、指纹、挑战状态一律通过 `SessionConnectResult` 返回，不得塞进错误对象。原型期出现的 `fingerprint`、`hostKey` 字段，以及 `unknownHostKey`、`sshError`、`keyError`、`shellAlreadyOpen`、`shellNotOpen` 这些契约外错误码，在 v1.1 中不允许再出现；Rust 侧的 `CommandError` 结构必须与本节一致。
+
+### 4.1 通用与校验
+
+| code | 含义 | 可重试 | 前端处理 |
+|---|---|---|---|
+| `invalidArgument` | 参数缺失、越界或不合法 | 否 | 标出字段，不重试 |
+| `notFound` | 目标不存在或已删除 | 否 | 刷新列表 |
+| `conflict` | 标签重复、同一主机重复、已有原生确认框 | 否 | 显示冲突原因 |
+| `internal` | 未分类内部错误 | 视情况 | 显示通用错误，记录 trace id |
+| `unavailable` | 依赖不可用，例如原生对话框打不开 | 是 | 提示稍后重试 |
+| `timeout` | 操作超时 | 是 | 提供重试 |
+| `cancelled` | 操作被取消 | 是 | 恢复空闲状态 |
+| `challengeExpired` | 主机密钥挑战已过期 | 是 | 重新连接 |
+| `challengeNotFound` | 挑战不存在或已使用 | 否 | 重新连接 |
+
+### 4.2 凭据、SSH 与主机
+
+| code | 含义 | 可重试 | 前端处理 |
+|---|---|---|---|
+| `credentialRequired` | 需要密码或私钥口令 | 否 | 打开凭据输入 |
+| `credentialInvalid` | 凭据格式不合法 | 否 | 重新输入 |
+| `credentialStoreUnavailable` | 系统钥匙串不可用 | 是 | 提供仅本次内存保存 |
+| `authFailed` | SSH 认证失败 | 否 | 重新输入凭据 |
+| `hostUnreachable` | DNS、TCP 或网络不可达 | 是 | 检查地址后重试 |
+| `hostKeyChanged` | 重连时发现主机密钥变化 | 否 | 硬拒绝，提示手动核对 known_hosts |
+| `notConnected` | 会话不存在或已断开 | 是 | 重新连接 |
+| `sessionBusy` | 同一主机已有进行中的连接 | 是 | 等待或关闭旧会话 |
+| `reconnectFailed` | 重连失败 | 是 | 保留终端内容，提供重试 |
+| `terminalAlreadyAttached` | 会话已有 PTY | 否 | 复用现有终端或先 detach |
+| `terminalNotAttached` | 会话没有 PTY | 是 | 重新 attach |
+| `ptyUnavailable` | 远端拒绝分配 PTY | 否 | 提示服务器限制 |
+| `hostInUse` | 主机仍有活动会话，不能删除 | 否 | 先断开再删除 |
+
+### 4.3 审批与策略
+
+| code | 含义 | 可重试 | 前端处理 |
+|---|---|---|---|
+| `approvalRequired` | 该操作必须走审批 | 否 | 创建或刷新提议 |
+| `approvalNotFound` | 提议不存在 | 否 | 刷新对话 |
+| `approvalExpired` | 提议超过 120 秒 | 是 | 让 AI 重新提议 |
+| `approvalAlreadyDecided` | 已用另一个决策处理过 | 否 | 显示已有结果 |
+| `decisionNotAllowed` | 决策不在 `allowedDecisions` 内 | 否 | 只渲染后端给的动作 |
+| `scopeNotAllowed` | 策略拒绝范围授权 | 否 | 退回仅本次 |
+| `policyDenied` | 策略硬拒绝，审批也不能放行 | 否 | 显示拒绝原因 |
+| `commandChanged` | 执行前命令哈希与提议不一致 | 否 | 拒绝执行并写审计 |
+
+### 4.4 AI 与设置
+
+| code | 含义 | 可重试 | 前端处理 |
+|---|---|---|---|
+| `runNotFound` | 运行不存在或已结束 | 否 | 刷新对话 |
+| `runBusy` | 同一会话已有运行中的 AI 请求 | 是 | 先取消或等待 |
+| `runCancelled` | 运行已取消 | 是 | 恢复输入框 |
+| `providerNotConfigured` | 未配置模型或 API Key | 否 | 跳转设置 |
+| `providerAuthFailed` | 模型服务拒绝认证 | 否 | 重新输入 API Key |
+| `providerRateLimited` | 模型服务限流 | 是 | 按 `retryAfterMs` 重试 |
+| `providerUnavailable` | 模型服务不可达 | 是 | 提供重试 |
+| `modelRefused` | 模型拒绝回答 | 否 | 显示消息，允许改写 |
+| `contextTooLarge` | 上下文超过模型限制 | 否 | 提示缩短对话或换模型 |
+| `auditUnavailable` | 审计存储不可用 | 是 | 禁止新的 AI 执行 |
+| `auditKeyUnavailable` | 审计密钥不可用 | 是 | 禁止新的 AI 执行，显示警告 |
+| `invalidProvider` | 模型提供方参数不合法 | 否 | 标出字段 |
+
+## 5. 类型
+
+字段名、可空性和字面量联合以 `src/bindings.ts` 为准。本节写语义和约束，避免在 Markdown 里维护第二份字段定义。
+
+### 5.1 主机与凭据
+
+- `HostSummary`：列表用。含 `hostId`、`label`、`host`、`port`、`username`、`authKind`、`credential`、`knownHostFingerprint`、`connection`、`lastConnectedAt`、`updatedAt`。不含 `keyPath`、密码、口令或私钥内容。
+- `HostDetail`：在 `HostSummary` 基础上增加 `keyPath` 和 `createdAt`。`keyPath` 只是路径，不是密钥材料。
+- `HostInput`：创建和编辑主机的输入。字段为 `label`、`host`、`port`、`username`、`authKind`、`keyPath`。`authKind` 只能是 `password` 或 `privateKey`。
+- `CredentialStatus`：`configured` 表示当前进程或钥匙串里有可用秘密，`persisted` 表示秘密已写入钥匙串。私钥没有口令时 `configured` 可以是 `false`，连接仍可能成功。
+- `CredentialInput`：只出现在 `hosts_credentials_set` 入参里。联合类型为 `{ type: "password"; password: string }` 或 `{ type: "privateKeyPassphrase"; passphrase: string }`。不得出现在返回值和事件里。
+
+规则：
+
+- 创建或编辑主机时如果改了 `authKind` 或 `keyPath`，后端必须清除该主机已保存的凭据，返回的 `credential.configured` 为 `false`，前端提示重新输入。
+- `persist: false` 时凭据只放内存，进程退出或显式清除后消失；`persist: true` 时写入系统钥匙串。
+- 删除主机时如果有活动会话，返回 `hostInUse`；没有活动会话时删除元数据和钥匙串条目，审计记录保留。
+- 同一 `label` 不区分大小写唯一；同一 `host + port + username` 不允许重复。
+
+### 5.2 会话与主机密钥
+
+- `SessionInfo`：已连接会话的元数据，含 `sessionId`、`hostId`、`host`、`port`、`username`、`fingerprintSha256`、`connectedAt`。不含任何认证材料。
+- `SessionSummary`：会话列表用，额外含 `state` 和 `lastError`。
+- `SessionConnectResult`：三选一。
+  - `{ status: "connected"; session: SessionInfo }`
+  - `{ status: "hostKeyChallenge"; challenge: HostKeyChallenge }`
+  - `{ status: "rejected" }`
+- `HostKeyChallenge`：含 `challengeId`、`host`、`port`、`keyType`、`fingerprintSha256`、`publicKey`、`reason`、`allowedDecisions`、`expiresAt`。`reason` 为 `unknown` 或 `changed`。
+- `HostKeyDecision`：`trustAndSave` 或 `reject`。未知主机两者都允许；密钥变化只允许 `reject`。
+- `SessionStatusEvent`：完整状态事件，含 `sessionId`、`hostId`、`state`、`reason`、`attempt`、`at`、`error`。状态为 `connecting`、`connected`、`reconnecting`、`disconnected`、`closed`、`failed` 之一。
+
+规则：
+
+- 首次连接未知主机必须返回挑战，不能静默写入 `known_hosts`。
+- 主机密钥变化必须硬拒绝，不提供“仍然连接”按钮。恢复路径固定为：人工核对指纹 → 删除该主机 → 重新添加并信任新指纹。不提供“忘记此主机密钥”之类的单独命令。
+- 挑战 120 秒过期，单次使用。`trustAndSave` 只对 `unknown` 有效。
+- 挑战必须钉死首次观察到的 `fingerprintSha256`：`session_resolve_host_key` 重新连接时只接受该指纹，握手期间换成另一把密钥一律按 `hostKeyChanged` 拒绝。任何来自前端的“信任所有主机”开关都不允许存在。
+- known_hosts 的权威存储是应用数据库（`known_hosts` 表，按 `host`、`port`、`keyType` 建唯一约束），`HostSummary.knownHostFingerprint` 由它派生。`trustAndSave` 成功后 best-effort 同步到用户 `~/.ssh/known_hosts`，同步失败只记录警告，不影响信任结果。
+- 代价：在其它客户端已信任的主机，首次在 SSHAI 连接时仍会要求一次确认。导入现有 `known_hosts` 不在 MVP 范围内。
+- `session_reconnect` 创建新的 `sessionId`，旧会话立即失效，旧审批范围、待决提议、终端 attachment 全部作废。
+
+### 5.3 终端
+
+- `TerminalInfo`：`sessionId`、`terminalId`、`cols`、`rows`、`windowBytes`。
+- `TerminalClosedEvent`：`sessionId`、`terminalId`、`reason`、`message`。`reason` 为 `remoteEof`、`userDetach`、`connectionLost`、`replaced`、`ackTimeout`、`backendError` 之一。
+- 输出通道类型是 `Channel<ArrayBuffer>`，只传原始字节。
+
+### 5.4 AI 与审批
+
+- `RiskAssessment`：后端算出的风险。含 `level`、`capabilities`、`summary`、`impact`、`rollback`、`reasons`、`requiresApproval`、`allowedDecisions`、`policyVersion`。前端只展示，不重算。
+- `CommandProposal`：含 `proposalId`、`runId`、`conversationId`、`sessionId`、`hostId`、`tool`、`command`、`purpose`、`risk`、`status`、`createdAt`、`expiresAt`、`approval`、`execution`。
+- `ProposalApproval`：`mode` 为 `once`、`conversationScope`、`policyReadOnly`；`confirmedBy` 为 `nativeDialog`、`conversationScope`、`policy`；含 `decidedAt`。
+- `ProposalExecution`：`outcome` 为 `running`、`succeeded`、`failed`、`cancelled`、`blocked`；含 `exitCode`、`durationMs`、`resultPreview`。`resultPreview` 已脱敏且不超过 2 KiB。
+- `ApprovalDecision`：`{ kind: "allowOnce" }`、`{ kind: "allowConversationScope" }`、`{ kind: "deny" }`。没有布尔字段。
+- `ApprovalResult`：含 `status`、`decision`、`effectiveScope`、`confirmedBy`、`nativeConfirmation`、`decidedAt`。`nativeConfirmation` 为 `confirmed`、`denied`、`notRequired`。`confirmedBy` 为 `nativeDialog`、`conversationScope`、`policy` 或 `null`：`nativeDialog` 表示本次授权经过原生确认框，`conversationScope` 表示命中后端维护的对话范围授权，`policy` 表示策略自动放行的只读工具，`null` 表示拒绝或过期。
+- `AiEvent`：带 `runId`、`seq`、`at` 的判别联合。类型见 §8。
+- `ConversationView`：当前会话的 `messages`、`toolCalls`、`proposals`。后端最多返回最近 200 条消息、100 个工具调用和 100 个提议，更早的内容不进 MVP。
+
+### 5.5 审计与设置
+
+- `AuditEntry`：只读视图，含 `entryId`、`seq`、`at`、`kind`、`actor`、`sessionId`、`hostId`、`conversationId`、`proposalId`、`command`、`commandHash`、`riskLevel`、`capabilities`、`decision`、`effectiveScope`、`confirmedBy`、`exitCode`、`durationMs`、`outcome`、`hashVersion`、`prevHash`、`hash`。`command` 已脱敏，不返回密文。
+- `AuditQuery`：可选过滤 `hostId`、`sessionId`、`kind`、`from`、`to`、`cursor`、`limit`。
+- `AuditPage`：`entries` 和 `nextCursor`，按 `seq` 倒序。
+- `AuditVerification`：`valid`、`checkedEntries`、`firstBrokenSeq`、`keyAvailable`、`checkedAt`。`valid` 只有在链完整、密文完整、密钥可用且截断锚点一致时才为 `true`；`firstBrokenSeq` 可以指向一个已不存在的序号（尾部被删除时）。
+- `AppSettings`：`llm`、`policyVersion`、`auditKeyStatus`。`llm` 只含 `provider`、`baseUrl`、`model`、`apiKeyConfigured`。
+- `LlmSettingsInput`：`provider`、`baseUrl`、`model`，不含 API Key。
+
+## 6. 命令
+
+### 6.1 命令清单
+
+| 命令 | 入参 | 返回 | 主要错误 | 阶段 |
+|---|---|---|---|---|
+| `hosts_list` | — | `HostSummary[]` | `internal`, `unavailable` | P1 |
+| `hosts_get` | `hostId` | `HostDetail` | `notFound` | P1 |
+| `hosts_create` | `input` | `HostDetail` | `invalidArgument`, `conflict` | P1 |
+| `hosts_update` | `hostId`, `input` | `HostDetail` | `invalidArgument`, `notFound`, `conflict` | P1 |
+| `hosts_delete` | `hostId` | `void` | `notFound`, `hostInUse` | P1 |
+| `hosts_credentials_set` | `hostId`, `credential`, `persist` | `CredentialStatus` | `invalidArgument`, `notFound`, `credentialStoreUnavailable` | P1 |
+| `hosts_credentials_status` | `hostId` | `CredentialStatus` | `notFound` | P1 |
+| `hosts_credentials_clear` | `hostId` | `void` | `notFound` | P1 |
+| `sessions_list` | — | `SessionSummary[]` | `internal` | P1 |
+| `session_connect` | `hostId` | `SessionConnectResult` | `credentialRequired`, `credentialInvalid`, `authFailed`, `hostUnreachable`, `timeout` | P1 |
+| `session_resolve_host_key` | `challengeId`, `decision` | `SessionConnectResult` | `challengeExpired`, `challengeNotFound`, `decisionNotAllowed`, `authFailed`, `hostUnreachable` | P1 |
+| `session_reconnect` | `sessionId` | `SessionInfo` | `notFound`, `credentialRequired`, `authFailed`, `hostKeyChanged`, `reconnectFailed` | P2 |
+| `session_close` | `sessionId` | `void` | — | P1 |
+| `terminal_attach` | `sessionId`, `cols`, `rows`, `output` | `TerminalInfo` | `notConnected`, `terminalAlreadyAttached`, `ptyUnavailable` | P1 |
+| `terminal_write` | `sessionId`, `data` | `void` | `invalidArgument`, `terminalNotAttached` | P1 |
+| `terminal_resize` | `sessionId`, `cols`, `rows` | `void` | `terminalNotAttached` | P1 |
+| `terminal_ack` | `sessionId`, `bytes` | `void` | — | P1 |
+| `terminal_detach` | `sessionId` | `void` | — | P2 |
+| `ai_conversation_get` | `sessionId` | `ConversationView` | `notFound` | P3 |
+| `ai_send_message` | `sessionId`, `text`, `onEvent` | `AiRunHandle` | `invalidArgument`, `notFound`, `runBusy`, `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `contextTooLarge` | P3 |
+| `ai_cancel_run` | `runId` | `void` | `runNotFound` | P3 |
+| `approval_decide` | `proposalId`, `decision` | `ApprovalResult` | `approvalNotFound`, `approvalExpired`, `approvalAlreadyDecided`, `decisionNotAllowed`, `scopeNotAllowed`, `policyDenied`, `commandChanged`, `unavailable` | P2 |
+| `audit_list` | `query` | `AuditPage` | `invalidArgument`, `auditUnavailable` | P2 |
+| `audit_get` | `entryId` | `AuditEntry` | `notFound`, `auditUnavailable` | P2 |
+| `audit_verify` | — | `AuditVerification` | `auditUnavailable` | P2 |
+| `settings_get` | — | `AppSettings` | `internal` | P1 |
+| `settings_update_llm` | `input` | `AppSettings` | `invalidArgument`, `invalidProvider` | P3 |
+| `settings_set_api_key` | `apiKey` | `AppSettings` | `invalidArgument`, `credentialStoreUnavailable` | P3 |
+| `settings_clear_api_key` | — | `AppSettings` | `credentialStoreUnavailable` | P3 |
+
+### 6.2 主机命令语义
+
+- `hosts_create` 和 `hosts_update` 只保存元数据。密码、口令和 API Key 不走这两个命令。
+- `hosts_update` 修改 `authKind` 或 `keyPath` 时，后端清除旧凭据；只改 label、host、port、username 时保留凭据。
+- `hosts_credentials_set` 的 `credential.type` 必须和主机的 `authKind` 匹配：`password` 主机只接受密码，`privateKey` 主机只接受口令。
+- `hosts_delete` 不接受 `force` 参数。活动会话必须先断开。
+- `hosts_list` 的连接状态来自当前进程的会话表，不读历史状态。
+
+### 6.3 会话与终端命令语义
+
+- `session_connect` 只建立 SSH 连接，不打开 PTY。连接超时 20 秒。
+- `session_connect` 对同一主机是幂等的：已有活动会话时返回既有 `SessionInfo`，不新建传输连接；同一主机正在连接时返回 `sessionBusy`。每个主机最多一条 SSH 传输连接，AI 工具、PTY 和 SFTP 共用它。
+- `session_resolve_host_key` 只处理当前挑战，不能跳过主机密钥校验。
+- `session_close` 幂等：会话不存在时也返回成功。
+- `terminal_attach` 在已连接的 SSH 会话上打开 PTY，终端类型 `xterm-256color`。一个会话同时只能有一个 PTY attachment。
+- `terminal_attach` 的 `output` 是本次 attachment 专用的通道。通道断开或 `terminal_detach` 后，后端停止读取并关闭 shell，但保留 SSH 会话供 AI 工具使用。
+- `terminal_write` 只接受人类键入或粘贴的文本，不做命令解析，不执行命令。后端按 UTF-8 字节数校验 64 KiB 上限。
+- `terminal_resize` 只调整 PTY 尺寸；后端对 cols/rows 做下限和上限 clamp。
+- `terminal_ack` 的 `bytes` 是累计确认字节数。后端把大于已发送量的值截断到已发送量；旧 ack 不报错。
+- 终端输出不重放。重新 attach 后只显示新输出，前端负责提示“终端已重新连接”。
+
+### 6.4 AI 命令语义
+
+- 一个会话同一时间只能有一个 AI run。重复发送返回 `runBusy`。
+- `ai_send_message` 先校验会话、模型配置和文本长度，再返回 `AiRunHandle`；模型请求在后台运行，事件通过 `onEvent` 通道发送。
+- 会话的对话只存在内存里，`session_close` 后删除。MVP 不做跨会话历史。
+- 后端从脱敏后的系统信息、工具结果和对话消息组装上下文。前端不得上传终端滚动缓冲或原始输出。
+- `ai_cancel_run` 立即标记 run 为取消，停止读取模型流，拒绝所有待决提议；已完成或已拒绝的提议不变。
+- 只读工具是否可以免审批由后端策略决定；`exec_command` 一律需要人工审批。
+
+### 6.5 审批命令语义
+
+- `approval_decide` 只处理当前后端保存的待决提议。提议不属于当前会话、已过期、已决策都返回错误。
+- 授予执行的决策必须先经过 Rust 侧原生确认。`allowConversationScope` 还要经过范围授权确认。
+- 同一个提议重复提交同一决策是幂等的，返回已有结果；提交不同决策返回 `approvalAlreadyDecided`。
+- 拒绝不需要原生确认，立即生效。
+
+### 6.6 审计与设置语义
+
+- `audit_list` 按 `seq` 倒序，`cursor` 是后端生成的不透明字符串。前端不得解析或构造 cursor。
+- `audit_get` 只返回脱敏命令和哈希，不返回命令密文。
+- `audit_verify` 全量校验，MVP 不提供分页校验。数据量大时 UI 显示进度态并允许取消界面等待，但不能取消后端校验。
+- `settings_update_llm` 的 `baseUrl` 只接受 `http://` 或 `https://`。非本机地址必须用 HTTPS；URL 里不能带用户名、密码或查询串中的密钥。
+- `settings_set_api_key` 只写钥匙串，返回的 `AppSettings` 只带 `apiKeyConfigured: true`。任何日志、错误、事件都不能回显 key。
+- `settings_clear_api_key` 幂等。
+
+## 7. 全局事件
+
+| 事件名 | 载荷 | 触发时机 |
+|---|---|---|
+| `session-status` | `SessionStatusEvent` | 连接、重连、断线、关闭、失败时。发送完整状态，不发增量。 |
+| `terminal-closed` | `TerminalClosedEvent` | PTY 因远端 EOF、用户 detach、连接丢失、被替换、ack 超时或后端错误关闭时。 |
+| `audit-appended` | `AuditAppendedEvent` | 审计事务提交后。只带 `entryId`、`seq`、`at`，不带命令内容。 |
+
+事件是 fire-and-forget，没有重放。前端挂载时通过 `sessions_list`、`ai_conversation_get`、`audit_list` 自行同步。错过事件不应导致错误状态，因为状态事件携带完整状态而不是差值。
+
+v1.2 起，`src/bindings.ts` 的 `events.*.listen` 由生成器提供，回调签名是 Tauri 的 `EventCallback<T>`，也就是收到 `{ event, id, payload }`。`payload` 的解包必须集中在 `src/lib/runtime/real.ts`；组件、store 和 mock 之外的地方不得直接 `listen`，也不得假设回调参数就是载荷。
+
+事件载荷字段使用 camelCase，事件名使用 kebab-case。事件里不得出现密码、私钥、API Key、原始终端输出或未脱敏工具结果。
+
+## 8. 流式通道
+
+### 8.1 终端通道
+
+- `terminal_attach` 传入 `Channel<ArrayBuffer>`，后端发送原始字节，不做 JSON 包装或 base64。
+- 后端按 8–16 ms 或 32 KiB 合并读取结果，单块不超过 32 KiB。
+- 通道保证同一 attachment 内有序。前端必须按到达顺序写入 xterm，不能并行重排。
+- 背压窗口 1 MiB：后端维护 `sentBytes - ackedBytes`，超过窗口就暂停 SSH 读取。
+- 前端在 xterm 的 `write` 回调里累计已消费字节，调用 `terminal_ack(sessionId, bytes)`。
+- 30 秒没有收到任何 ack，后端关闭 PTY，发送 `terminal-closed`，原因是 `ackTimeout`。
+- 通道发送失败时，后端停止读取并关闭 PTY；SSH 会话保留，等待用户重连或关闭。
+- 终端输出可能包含控制字符和恶意转义序列。前端只交给 xterm 渲染，不写入 DOM 文本、日志或 storage。
+
+### 8.2 AI 通道
+
+`ai_send_message` 传入 `Channel<AiEvent>`。后端返回 `AiRunHandle` 后开始发送事件。
+
+事件类型：
+
+| type | 关键字段 | 说明 |
+|---|---|---|
+| `runStarted` | `conversationId` | 每个 run 的第一条，`seq` 从 1 开始。 |
+| `assistantDelta` | `text` | 增量文本，后端按 30 ms 或 2 KiB 合并。 |
+| `assistantMessage` | `text` | 完整消息，用于校正前端累积文本。 |
+| `toolCallStarted` | `callId`, `tool`, `title`, `argumentPreview` | 参数预览已脱敏。 |
+| `toolCallFinished` | `callId`, `status`, `durationMs`, `resultPreview`, `exitCode` | 结果预览已脱敏，最多 2 KiB。 |
+| `proposalCreated` | `proposal` | 新的命令提议或策略自动放行的只读提议。 |
+| `approvalResolved` | `proposalId`, `result` | 人工审批结束。策略自动放行不发这条。 |
+| `runFinished` | `status`, `error` | 每个 run 最后一条，必须且只能出现一次。 |
+
+规则：
+
+- 同一 run 的 `seq` 连续递增。前端忽略 `seq <= lastSeq` 的重复或乱序事件。
+- `runFinished` 之后不再发送该 run 的事件。
+- 通道发送失败、前端取消、会话关闭都会取消 run。取消时待决提议按拒绝处理，不能继续执行。
+- AI 通道只传文本和元数据，不传终端原始字节，不传秘密。
+- 后端必须在流式输出前做脱敏；`assistantDelta` 本身不写入持久化存储。
+- 前端渲染 AI 文本时只能当纯文本。不能把模型输出塞进 `innerHTML`，不能自动加载图片或打开链接。
+
+## 9. 审批协议
+
+### 9.1 状态机
+
+```text
+proposalCreated(pending)
+  ├─ deny
+  │    └─ denied（不弹原生框）→ 写审计 → 通知模型
+  ├─ allowOnce / allowConversationScope
+  │    ├─ 重新校验：提议状态、120 秒有效期、策略、命令哈希
+  │    ├─ 决策不在 allowedDecisions → decisionNotAllowed
+  │    ├─ 高危/严重请求范围授权 → decisionNotAllowed 或 scopeNotAllowed
+  │    ├─ Rust 原生确认框
+  │    │    ├─ 确认 → approved → 执行 → 写审计
+  │    │    └─ 取消 → denied（nativeConfirmation: denied）→ 写审计
+  │    └─ 原生框打不开 → unavailable，不执行
+  └─ 120 秒超时
+       └─ expired → 写审计 → 通知模型
+```
+
+### 9.2 原生确认
+
+- 所有 `exec_command` 的首次执行授权（`allowOnce`）和范围授权的创建，都必须经过 Rust 侧原生确认，即使风险等级是 low。
+- 命中 §9.3 已有范围授权时不得弹出确认框；这是唯一不需要确认框的批准路径，但后端必须先按 §9.3 完成全量复算与校验。
+- 原生框内容由 Rust 从提议生成：主机、命令、目的、风险、能力标签、影响范围、回滚方式、授权范围。不能使用 webview 传入的说明文本。
+- 高危和严重命令的原生框只提供“仅本次”和“拒绝”。中低危可以同时提供“本对话同类”。
+- 同一时间只允许一个原生确认框。并发请求返回 `conflict`，避免弹窗轰炸。
+- 原生框结果绑定 `proposalId` 和一次性 nonce，不能复用到其他提议。
+- 用户在原生框取消，等同于拒绝，不抛错；`ApprovalResult.nativeConfirmation` 为 `denied`。
+
+### 9.3 本对话同类授权
+
+- 授权由后端保存，键由 `sessionId + conversationId + tool + 排序后的 capabilities + targetFamily` 派生。前端不接触这个键。
+- 默认有效期 15 分钟，从原生确认时刻算起；会话关闭、重连、对话删除立即清除。
+- 只覆盖同一工具、同一能力集合、同一目标类别，且风险等级不高于授权时的等级。永远不覆盖 high 或 critical。
+- 每个对话最多保留 10 条活动授权，超出时最早的一条失效。
+- 命中授权时，后端必须重新算策略和命令哈希，并校验能力集合、目标类别、风险等级上限、会话代际和 15 分钟有效期全部满足，然后才直接标记 approved。提议事件里 `approval.mode` 为 `conversationScope`，`confirmedBy` 为 `conversationScope`；`ApprovalResult.confirmedBy` 与审计的 `confirmed_by` 一致，前端显示“本对话已授权”标记。
+- 命中授权不触发原生确认框，也不能由前端请求创建或扩展授权；解除授权的路径只有关闭会话、重连、删除对话和 15 分钟过期。
+- MVP 不提供单独撤销某条授权的命令。关闭会话或重连即可清除；后续可以增加只读授权列表和撤销命令。
+
+### 9.4 UI 被绕过时的语义
+
+- 直接调用 `approval_decide({ kind: "allowOnce" })` 仍会触发原生确认，不能静默执行。
+- 直接对高危提议调用 `allowConversationScope` 会返回 `decisionNotAllowed`，因为该决策不在 `allowedDecisions` 里。
+- 直接调用 `approval_decide` 拒绝是安全的，不会触发执行。
+- 前端不缓存“已批准”状态。每次执行都由后端重新校验，不能靠 React state 自动放行。
+- 前端没有“全部自动批准”开关；设置页也不提供关闭审批的选项。
+- Webview 可以直接向交互式终端写字符，这是 SSH 客户端的固有风险。缓解措施见 §11，不能声称完全消除。
+
+## 10. 审计日志
+
+### 10.1 记录点
+
+每条 AI 执行至少产生以下记录：
+
+1. `proposal`：AI 提议，记录脱敏命令、命令哈希、命令密文、风险、能力标签。
+2. `approval`：审批结果，记录请求决策、最终决策、授权范围、确认方式。
+3. `execution` / `started`：实际拉起进程前写入。
+4. `execution` / `executed` 或 `failed` / `cancelled`：进程退出后写入返回码和耗时。
+
+只读工具如果免审批，写 `toolCall` 记录；连接和断开写 `connection` 记录；策略拒绝写 `policy` 记录。审计只追加，不更新、不删除。
+
+### 10.2 存储字段
+
+内部表字段：
+
+| 字段 | 说明 |
+|---|---|
+| `entry_id` | UUID v4 |
+| `seq` | 单调递增整数，从 1 开始 |
+| `at` | UTC RFC3339 毫秒 |
+| `kind` | `proposal` / `approval` / `execution` / `toolCall` / `connection` / `policy` |
+| `actor` | `human` / `agent` / `system` |
+| `session_id`, `host_id`, `conversation_id`, `proposal_id` | 可空外键 |
+| `command_redacted` | 脱敏后的命令文本，用于展示 |
+| `command_ciphertext` | 原始命令的 AES-256-GCM 密文 |
+| `command_nonce` | 12 字节随机 nonce |
+| `command_sha256` | 原始命令 UTF-8 字节的 SHA-256 |
+| `command_ciphertext_sha256` | 密文的 SHA-256，参与哈希链 |
+| `risk_level`, `capabilities` | 风险快照 |
+| `policy_version` | 策略版本快照，参与哈希链；`AuditEntry` 不返回 |
+| `decision`, `effective_scope`, `confirmed_by` | 审批快照 |
+| `exit_code`, `duration_ms`, `outcome` | 执行结果 |
+| `hash_version` | 固定为 1 |
+| `prev_hash` | 上一条的 `hash`；第一条为 64 个 `0` |
+| `hash` | 本条 HMAC |
+
+`AuditEntry` 只返回 `command_redacted`、`command_sha256`、`hash`、`prev_hash` 等字段，不返回密文和 nonce。
+
+### 10.3 密钥与加密
+
+- 首次启动生成 32 字节审计主密钥，存入系统钥匙串，服务名 `com.sshai.app`，账户名 `audit-master-v1`。
+- 用 HKDF-SHA256 从主密钥派生两个 32 字节密钥：`chain_key` 和 `command_key`，info 分别为 `sshai-audit-chain-v1` 和 `sshai-audit-command-v1`。
+- 命令用 AES-256-GCM 加密，nonce 12 字节，AAD 为 `entry_id + ":" + seq + ":1"`。密文包含认证标签。
+- `hash = HMAC-SHA256(chain_key, "sshai-audit-v1\n" + prev_hash + "\n" + canonical_json(payload))`。
+- `payload` 包含除 `hash` 外的所有审计字段，其中命令以 `command_redacted`、`command_sha256`、`command_ciphertext_sha256` 参与，不直接放密文字节。
+- 规范化 JSON 使用 RFC 8785：键排序、UTF-8、无多余空白、数字用整数表示。
+- 主密钥不可用时，AI 执行和审批放行直接失败，返回 `auditKeyUnavailable`；手动终端仍可用，但 UI 必须显示审计不可用警告。
+
+### 10.4 防篡改与权限
+
+- SQLite 对审计表建 `BEFORE UPDATE` 和 `BEFORE DELETE` 触发器，直接 `RAISE(ABORT)`。
+- 应用层不提供更新或删除审计的 command。
+- Unix 上数据库、WAL、SHM 文件和导出文件权限为 `0600`，目录为 `0700`。Windows 上用当前用户专属 ACL 达到同等效果；不能把 `0o600` 当成跨平台保证。
+- `audit_verify` 从头扫描，检查 `seq` 连续、`prev_hash` 链接、HMAC、密文哈希，并在密钥可用时验证 AES-GCM 认证标签。返回第一个断链的 `seq`，不尝试修复。
+- 哈希链发现不了「删除末尾若干条」。因此维护内部锚点文件 `audit.head`（与数据库同目录、`0600`）：`{ seq, hash, hmac }`，每次追加后原子替换。校验时若锚点 `seq` 大于数据库最大 `seq`，判定为尾部截断，`valid: false`，`firstBrokenSeq` 取数据库最大 `seq + 1`。锚点缺失时同样不得返回 `valid: true`。
+- 崩溃可能造成数据库已提交而锚点未更新。启动时数据库领先锚点视为合法崩溃窗口并重写锚点；反向（锚点领先数据库）才判定截断。
+- 锚点是内部实现，不新增 IPC 字段；`audit.head` 只含序号与哈希，不含命令内容。
+- 检测到断链时 UI 显示红色警告，但审计记录仍然只读可见。不能提供“重建哈希链”按钮。
+- 崩溃可能留下 `started` 但没有结束记录。启动时标记为可疑执行并在审计页显示；清理策略在 Phase 4 定义。
+
+### 10.5 脱敏
+
+- 命令明文只在内存和加密审计记录里存在。展示、日志、错误、事件统一使用脱敏文本。
+- 脱敏覆盖常见密钥、token、Authorization 头、URL 中的凭据、内网地址和长随机串。
+- 脱敏不是安全边界，只是降低泄漏面。真正的高危值不应进入命令；审批 UI 要在命令里高亮可疑片段。
+- AI 工具结果送进 LLM 前必须脱敏，并移除 NUL、非法 UTF-8 和除 `\n`、`\t` 外的控制字符。单次工具结果最多 64 KiB，超出截断并标注。
+
+## 11. 安全不变量
+
+1. 不存在前端可调用的通用命令执行 command。`exec_command` 只是 Rust 内部 Agent 工具。
+2. 审批决策是枚举，不接受布尔值、`approved` 字段或前端自造的授权范围。
+3. 执行前必须重新算策略、重新校验命令哈希、重新检查提议状态和有效期。
+4. 所有 `exec_command` 的首次授权与范围授权创建必须经过 Rust 原生确认；高危只允许本次或拒绝。命中已有范围授权时跳过确认框，但必须完成 §9.3 的全量复算。
+5. “本对话同类”授权由后端保存和清除，前端不能扩展范围、延长有效期或撤销后继续使用。
+6. 密码、口令、私钥内容和 API Key 不得出现在响应、事件、日志、URL、localStorage、sessionStorage、IndexedDB 或控制台。
+7. 终端输出和 AI 文本只按不可信文本处理，不拼 HTML，不自动打开链接，不写入持久化存储。
+8. AI 上下文由后端从脱敏数据组装，前端不上传终端滚动缓冲。
+9. 审计只追加，使用 HMAC 链和 AES-GCM 密文；没有编辑或删除入口。
+10. 主机密钥变化硬拒绝，不提供忽略按钮。
+11. 所有输入在后端重新校验和 clamp，不能信任前端已经校验过。
+12. Mock adapter 不执行任何真实命令，不保存任何真实秘密。
+
+## 12. Mock 对齐
+
+- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 29 个命令和 3 个事件。
+- Mock 的错误码、状态机、审批限制、审计字段必须和本契约一致；可以简化耗时，但不能放宽安全规则。
+- Mock 的原生确认用明确标注“模拟系统确认”的独立对话框表示，不能直接自动批准。
+- Mock 收到密码、口令或 API Key 时只校验非空，立即丢弃，只保留 `configured` 布尔值。
+- Mock 不写 localStorage、sessionStorage、IndexedDB 或 Cookie；刷新后回到种子数据。
+- Mock 的故障场景开关只在开发构建出现：断线、慢网、未知主机、密钥变化、高危提议、模型限流、审计断链。
+- 用类型检查保证 mock 和 real 实现同一接口；用清单测试保证 bindings 里的每个 command 都有 mock handler。
+
+## 13. 契约测试清单
+
+- 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
+- 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
+- 命令面测试：29 个命令全部注册；未实现阶段的命令只返回 `unavailable`，stub 不可能返回 `approved` 或触发执行。
+- 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`。
+- 事件清单测试：三个事件名和载荷类型一致，AI 通道事件是判别联合。
+- 高危拦截：critical 提议的 `allowedDecisions` 不含 scope；UI 不渲染该按钮；直接请求 scope 返回 `decisionNotAllowed`。
+- 原生确认：allowOnce 在没有原生确认时不能执行；原生取消返回 denied。
+- 拒绝路径：deny 后没有执行记录，审计有 proposal 和 approval 两条。
+- 范围授权：命中范围时命令哈希仍校验；重连后旧范围失效。
+- 终端背压：1 MiB 窗口、ack 累计、30 秒超时、通道断开停止读取。
+- AI 顺序：seq 连续，重复和乱序被忽略，runFinished 只出现一次。
+- 审计链：篡改任意字段、密文或 prev_hash 都能被 `audit_verify` 发现；删除尾部条目由 `audit.head` 锚点发现。
+- 脱敏：密钥、token、内网地址、二进制和控制字符不会进入 LLM 上下文或前端事件。
+- 生成物时效：重新生成 `src/bindings.ts` 后 `pnpm typecheck` 与契约清单测试必须同时通过；生成文件不得手改。
+- Mock 对齐：每个 command 有 handler，mock 不执行真实命令，不写 storage。
+
+## 14. 实现状态
+
+| 能力 | 当前 | 目标阶段 |
+|---|---|---|
+| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（29 命令 / 3 事件 / 42 错误码） | 完成 |
+| 命令注册与错误模型 | 29 命令全部注册；42 码闭集 + `retryable` 派生；未实现者返回 `unavailable` | P1a 完成 |
+| SSH 连接、密码/私钥认证、known_hosts | 原型 `ssh_*` 已移出注册表；契约版本尚未实现 | P1c |
+| PTY、resize、ack、背压、detach | 原型已移出注册表；契约版本尚未实现 | P1d |
+| 主机 CRUD、凭据内存后端 | 前端应用外壳与主机元数据页（列表/新增/编辑/删除）已接入 mock；凭据输入与连接流程未实现；Rust 未实现（stub） | P1b |
+| 会话列表、重连 | 未实现（stub）；重连排到 P2 | P1c / P2 |
+| AI 对话、流式、工具调用 | 前端 mock 已有；Rust 未实现 | P3 |
+| 审批、Rust 原生确认 | 前端审批卡片与 mock 全流程已有；Rust 未实现，stub 不可能返回 approved | P2 |
+| 审计、哈希链、加密命令 | 前端 mock 已有；Rust 未实现 | P2 |
+| 设置、BYOK、Ollama | 前端 mock 已有；Rust 未实现 | P3 |
+
+契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
+
+### 14.1 Runtime 基础模块限制（2026-11-25）
+
+- 本次只增加消费当前目标契约的前端 runtime / mock，没有新增 IPC 字段、command、event 或错误码，没有修改 Rust 或 bindings。
+- `runtime/real.ts` 保持失败关闭。P1a 后 Rust 已注册 29 个契约 command，但业务实现仍是 stub；不能据此宣称 29 个目标接口已可真实调用。`REAL_CONTRACT_READY` 仍为 `false`。
+- v1.1 已澄清范围授权：首次授权和范围授权创建需原生确认；命中既有范围不弹框但必须全量复算。当前 mock 不复用范围，每个新提议仍显式确认；范围命中 / TTL / 目标类别匹配只能在 Rust 实现后验收。
+- mock 的审计哈希是固定格式演示值，校验由故障 fixture 控制。没有实现密文、HMAC 或真实审计写入；模拟结果不等于真实完整性证明。
+- 终端流控测试验证 mock 的累计 ack、1 MiB 窗口和 30 秒未推进关闭；尚未完成 xterm 与真实 SSH 的端到端 burst 验收。
+- 清单测试已覆盖 bindings / mock / Rust 注册表的三方命令名对齐；全项目无裸 invoke 与正式业务页 mock 全流程仍受原型迁移阻断。
+- 2026-11-26 新增审批纯展示卡片与 runtime 容器，接入 mock 全流程。卡片只渲染后端 `allowedDecisions`，本地结果只读；验证入口不再自动调用 `approval_decide`。真实审批、原生确认和 `approval_decide` 执行语义仍未实现。
+
+### 14.2 应用外壳与主机元数据页（2026-11-26）
+
+- 本次只改前端：新增应用外壳、导航、主机元数据页、主机 store 和对应测试；没有新增 command、event、字段或错误码，没有修改 Rust 与 bindings。
+- 主机页只消费 `hosts_list`、`hosts_get`、`hosts_create`、`hosts_update`、`hosts_delete` 与 `HostSummary` / `HostInput` / `HostDetail` 类型。表单只收集 label、host、port、username、authKind、keyPath（路径字符串），不含密码、口令或私钥内容输入。
+- 删除确认、冲突、`hostInUse` 与字段校验错误都来自 mock 后端；页面不提供强制删除，不缓存主机数据到 storage。
+- 连接、主机指纹挑战、凭据输入、终端、AI、审计和设置仍是明确的“未实现”占位页。真实模式继续失败关闭，不因新增页面而开放 `REAL_CONTRACT_READY`。
+- 旧 `AppPrototype.tsx` / `ConnectPanel.tsx` / `TerminalView.tsx` / `lib/api.ts` 保留在磁盘但未挂载；全项目“无裸 invoke”与 `csp: null` 阻断项仍未关闭。
+
+### 14.3 阶段 1 后端交付约定（2026-11-25）
+
+- 29 个命令一次性注册。未实现阶段的命令集中在 `src-tauri/src/commands.rs`，只返回 `unavailable`；`approval_decide` 的 stub 不可能返回 `approved`，也不触碰 SSH、审计或任何状态。
+- 原型 `ssh_*` 5 个命令不再注册。`src-tauri/src/legacy/` 仅作为迁移参考留在磁盘上，不在模块树内、不参与编译，随 P1c 删除。`trustUnknownHost` 永久废弃：未知主机只能通过 `session_resolve_host_key` 挑战流程信任，且只信任挑战内钉死的指纹。
+- 凭据在阶段 1 只有内存后端，`persist: true` 返回 `credentialStoreUnavailable`；钥匙串后端接入前，任何文档、日志或 UI 都不得声称凭据已持久化。
+- 阶段 1 不实现 `session_reconnect`（返回 `unavailable`）。原因：重连的核心语义是作废旧范围授权、待决提议和终端 attachment，这些对象在阶段 2 才存在。`terminal_detach` 在阶段 1 实现，因为 PTY 生命周期验收需要它。
+- `audit_*` 命令在阶段 2 前返回 `auditUnavailable`；`settings_get.auditKeyStatus` 如实为 `unavailable`，不伪造密钥状态。
+- 阶段 1 生成 `src/bindings.ts` 后，`REAL_CONTRACT_READY` 仍由前端保持 `false`，直到阶段 3 全部命令可用。
+
+### 14.4 生成器落地状态（2026-11-25）
+
+- tauri-specta 已接入：`tauri-specta = "=2.0.0-rc.29"`、`specta = "=2.0.0-rc.28"`、`specta-typescript = "=0.0.15"`。
+- `Channel<ArrayBuffer>` 与 `Channel<AiEvent>` 均由生成器原生导出，**不需要**手写 Channel 封装。终端原始字节通过 `RawTerminalChunk`（手动 `IpcResponse` → `InvokeResponseBody::Raw`，手动 `Type` → `ArrayBuffer`）实现，避免被 JSON 编码成数字数组。
+- 生成入口：`cargo run --bin export_bindings`（工作目录 `src-tauri`）；debug 构建启动时也会重新生成。
+- `[lib] crate-type` 暂改为 `["rlib"]`（桌面专用）。恢复移动端构建时再加回 `staticlib` / `cdylib`。
+- Windows 上 `cargo test` 曾因测试可执行文件缺少 Common Controls 6.0 清单而在加载阶段报 `0xc0000139`（Tauri GUI 栈引用 `comctl32!TaskDialogIndirect`，该导出只在 v6 side-by-side assembly 中存在）。已在 `src-tauri/build.rs` 用 `cargo:rustc-link-arg=/MANIFESTDEPENDENCY:...` 为库单测链接同样的清单，`cargo test --lib` 现已可运行。这不影响发布产物，也不改变任何 IPC 行为。
+
+### 14.5 阶段 1a 交付结果（2026-11-25）
+
+已完成：
+
+- 契约 v1.2：`contract.md` 记录 7 条 v1.1 语义修订与 6 条 v1.2 生成器修订；`ApprovalResult.confirmedBy` 增加 `conversationScope`。
+- Rust：`error.rs` 重写为 42 码闭集枚举 + `{code,message,retryable,details}`；`types/` 八个模块覆盖全部契约类型；`commands.rs` 注册全部 29 个命令，未实现者只返回 `unavailable` / `auditUnavailable`；`lib.rs` 装配 specta builder、事件挂载与 bindings 导出。
+- 原型 `ssh_*` 5 个命令已从注册表移除，`src-tauri/src/legacy/` 仅作迁移参考留在磁盘上、不参与编译（P1c 删除）。
+- 生成物：`src/bindings.ts` 由生成器覆盖（29 命令 / 3 事件 / 42 错误码）。
+- 前端适配（契约 v1.2 要求，非新增功能）：`src/lib/runtime/types.ts` 从生成 bindings 派生命令与事件接口并在编译期校验事件名；`real.ts` 解包 `Event<T>.payload`；`mock.ts` 与 5 个 mock 子模块对无返回值命令返回 `null`；`contract.test.ts` 改为校验生成器产物与 Rust 注册表一致。
+
+验证：`cargo test --lib` 8 项通过、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`cargo run --bin export_bindings`、`pnpm typecheck`、`pnpm test`（45 项）全部通过。
+
+未完成（后续子模块）：主机存储、凭据内存后端、SSH 传输层与挑战、PTY 流控、重连、策略、审批、原生确认、审计链、AI 与脱敏。
+
+
+
+

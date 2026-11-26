@@ -1,0 +1,4 @@
+# russh 默认使用 aws-lc-rs。Windows x86_64 没有 NASM 时使用预编译汇编对象，
+# 仍需要 MSVC C/C++ 编译器。若已安装 NASM，可以删除这一项。
+[env]
+AWS_LC_SYS_PREBUILT_NASM = "1"

@@ -1,0 +1,139 @@
+//! SSHAI backend entry point.
+//!
+//! Trust boundary: this process is the only trusted execution layer. The webview
+//! is untrusted and may call any registered command with arbitrary arguments, so
+//! every command validates its own inputs and re-derives every security decision
+//! (policy, approval, command hash) on this side.
+//!
+//! Contract: `contract.md` v1.1 is authoritative for command names, argument
+//! names, event names and error codes. `src/bindings.ts` is generated from this
+//! crate by tauri-specta and must never be edited by hand.
+
+mod commands;
+mod error;
+mod types;
+
+use tauri_specta::{collect_commands, collect_events, Builder};
+use tracing_subscriber::EnvFilter;
+
+use crate::types::audit::AuditAppendedEvent;
+use crate::types::sessions::SessionStatusEvent;
+use crate::types::terminal::TerminalClosedEvent;
+
+/// Single source of truth for the IPC surface.
+///
+/// Every command registered here must also exist in `contract.md` §6.1. The
+/// commands that are not delivered yet return `unavailable` (fail closed); they
+/// must never fake a success, an approval or an audit record.
+fn specta_builder() -> Builder<tauri::Wry> {
+    debug_assert_eq!(
+        commands::ALL_COMMANDS.len(),
+        29,
+        "IPC surface drifted from contract.md §6.1"
+    );
+
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            commands::hosts_list,
+            commands::hosts_get,
+            commands::hosts_create,
+            commands::hosts_update,
+            commands::hosts_delete,
+            commands::hosts_credentials_set,
+            commands::hosts_credentials_status,
+            commands::hosts_credentials_clear,
+            commands::sessions_list,
+            commands::session_connect,
+            commands::session_resolve_host_key,
+            commands::session_reconnect,
+            commands::session_close,
+            commands::terminal_attach,
+            commands::terminal_write,
+            commands::terminal_resize,
+            commands::terminal_ack,
+            commands::terminal_detach,
+            commands::ai_conversation_get,
+            commands::ai_send_message,
+            commands::ai_cancel_run,
+            commands::approval_decide,
+            commands::audit_list,
+            commands::audit_get,
+            commands::audit_verify,
+            commands::settings_get,
+            commands::settings_update_llm,
+            commands::settings_set_api_key,
+            commands::settings_clear_api_key,
+        ])
+        .events(collect_events![
+            SessionStatusEvent,
+            TerminalClosedEvent,
+            AuditAppendedEvent,
+        ])
+        // `terminal_ack` sends a cumulative byte counter as `u64`. JS numbers are
+        // exact below 2^53, and the counter is bounded by the 1 MiB flow window,
+        // so a `bigint` binding would only make the frontend harder to use.
+        .dangerously_cast_bigints_to_number()
+        // Export one type per shape instead of `_Serialize` / `_Deserialize`
+        // pairs. The frontend imports these names directly, and the two phases
+        // produce identical shapes for every contract type.
+        .disable_serde_phases()
+        // Rejections become `Promise` rejections carrying `CommandError`, which
+        // is what `src/lib/runtime/real.ts` and `src/lib/errors.ts` expect.
+        .error_handling(tauri_specta::ErrorHandlingMode::Throw)
+}
+
+/// Regenerates `src/bindings.ts` from the Rust types.
+///
+/// This is the only sanctioned way to update the generated TypeScript contract.
+/// It is called from debug builds on startup and from
+/// `cargo run --bin export_bindings`, so the contract can be refreshed without
+/// launching the desktop window.
+pub fn export_bindings() -> Result<(), String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/bindings.ts");
+    specta_builder()
+        .export(specta_typescript::Typescript::default(), &path)
+        .map_err(|error| format!("failed to export TypeScript bindings: {error:?}"))
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("sshai_lib=info,russh=warn")),
+        )
+        .try_init();
+
+    // Dev builds regenerate the TypeScript bindings on startup. A release build
+    // never writes to the source tree.
+    #[cfg(debug_assertions)]
+    export_bindings().expect("failed to export TypeScript bindings");
+
+    let builder = specta_builder();
+
+    tauri::Builder::default()
+        .invoke_handler(builder.invoke_handler())
+        .setup(move |app| {
+            builder.mount_events(app);
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running SSHAI");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Regenerates `src/bindings.ts` from the Rust types.
+    ///
+    /// Run with `cargo test --lib export_bindings` once the Windows test harness
+    /// issue is resolved; `cargo run --bin export_bindings` is the current path.
+    /// The file header is written by the exporter; never edit the generated file.
+    #[test]
+    fn export_bindings_is_wired() {
+        // Does not write the file: only asserts the builder is constructible.
+        let builder = specta_builder();
+        drop(builder);
+    }
+}

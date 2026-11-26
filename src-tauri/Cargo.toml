@@ -1,0 +1,37 @@
+[package]
+name = "sshai"
+version = "0.1.0"
+description = "SSH + AI desktop client"
+authors = ["SSHAI"]
+edition = "2021"
+rust-version = "1.90"
+# `src/bin/export_bindings.rs` adds a second binary target. Without this key,
+# `cargo run` refuses to pick one and `tauri dev` / `tauri build` fail with
+# "could not determine which binary to run". The desktop app is the default.
+default-run = "sshai"
+
+[lib]
+name = "sshai_lib"
+# Desktop-only build. `staticlib`/`cdylib` are only required for mobile targets;
+# with them present, `cargo test` on Windows tries to execute the produced DLL as
+# the test harness and fails with STATUS_ENTRYPOINT_NOT_FOUND (0xc0000139).
+# Re-add both crate types when mobile support is actually implemented.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+russh = { version = "=0.65.4" }
+uuid = { version = "1", features = ["v4"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+specta-typescript = "=0.0.15"
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+specta-serde = "=0.0.15"
+rusqlite = { version = "0.43.0", features = ["bundled"] }

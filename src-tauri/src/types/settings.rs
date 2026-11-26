@@ -1,0 +1,48 @@
+//! LLM and application settings types (`contract.md` §5.5).
+//!
+//! The API key itself never appears in these types. Only `apiKeyConfigured` may
+//! cross the IPC boundary.
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LlmProvider {
+    OpenaiCompatible,
+    Ollama,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmSettings {
+    pub provider: LlmProvider,
+    pub base_url: String,
+    pub model: String,
+    pub api_key_configured: bool,
+}
+
+/// Editable LLM fields. Never contains the API key, and extra fields are
+/// rejected so a caller cannot turn this into a key-writing command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LlmSettingsInput {
+    pub provider: LlmProvider,
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AuditKeyStatus {
+    Available,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub llm: LlmSettings,
+    pub policy_version: String,
+    pub audit_key_status: AuditKeyStatus,
+}

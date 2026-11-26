@@ -1,0 +1,25 @@
+# Dependencies and build output
+node_modules
+dist
+dist-ssr
+src-tauri/target
+src-tauri/gen
+*.tsbuildinfo
+*.local
+*.log
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Agent scratch space: transcript dumps, screenshots, launch helpers.
+# Not part of the product; keeps external tool history out of version control.
+.dsh-ctx
+
+# Local secrets must never be committed (defense in depth; none exist today)
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
