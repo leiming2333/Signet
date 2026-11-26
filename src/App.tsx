@@ -2,39 +2,29 @@ import { useEffect, useState } from "react";
 
 import HostsPage from "./pages/HostsPage";
 import PlaceholderPage from "./pages/PlaceholderPage";
+import WorkspacePanel from "./pages/workspace/WorkspacePanel";
 import MockConfirmationHost from "./pages/runtime/MockConfirmationHost";
+import type { HostSummary } from "./bindings";
 import { useHostsStore } from "./stores/hosts";
 import { useRuntimeStore } from "./stores/runtime";
 import "./app.css";
+import "./workspace.css";
 
-type View = "hosts" | "terminal" | "chat" | "audit" | "settings";
+type View = "hosts" | "workspace" | "audit" | "settings";
 
 const navigation: Array<{ id: View; label: string; hint: string }> = [
   { id: "hosts", label: "主机", hint: "元数据" },
-  { id: "terminal", label: "终端", hint: "未实现" },
-  { id: "chat", label: "AI 对话", hint: "未实现" },
+  { id: "workspace", label: "工作区", hint: "终端 + AI" },
   { id: "audit", label: "审计", hint: "未实现" },
   { id: "settings", label: "设置", hint: "未实现" },
 ];
 
-const placeholders: Record<Exclude<View, "hosts">, {
+const placeholders: Record<Exclude<View, "hosts" | "workspace">, {
   title: string;
   phase: string;
   description: string;
   dependencies: string[];
 }> = {
-  terminal: {
-    title: "终端",
-    phase: "Phase 1d · 未实现",
-    description: "真实 SSH 与 PTY 尚未接入。此页面不会显示伪造终端输出，也不会发送任何输入。",
-    dependencies: ["terminal_attach", "terminal_write", "terminal_resize", "terminal_ack", "terminal_detach"],
-  },
-  chat: {
-    title: "AI 对话",
-    phase: "Phase 3 · 未实现",
-    description: "审批卡片已在独立 runtime 入口验证，但真实 LLM、流式对话和工具调用尚未接入。",
-    dependencies: ["ai_conversation_get", "ai_send_message", "ai_cancel_run"],
-  },
   audit: {
     title: "审计",
     phase: "Phase 2 · 未实现",
@@ -50,12 +40,14 @@ const placeholders: Record<Exclude<View, "hosts">, {
 };
 
 /**
- * Application shell. The only implemented business page is host metadata in
- * mock mode; every other view states that it is not implemented instead of
- * presenting fake data.
+ * Application shell. Host metadata and the connected workspace are the
+ * implemented surfaces; audit and settings state that they are not implemented
+ * instead of presenting fake data.
  */
 export default function App() {
   const [view, setView] = useState<View>("hosts");
+  /** The host the workspace is currently attached to; cleared on exit. */
+  const [activeHost, setActiveHost] = useState<HostSummary | null>(null);
   const status = useRuntimeStore((state) => state.status);
   const runtime = useRuntimeStore((state) => state.runtime);
   const error = useRuntimeStore((state) => state.error);
@@ -71,6 +63,18 @@ export default function App() {
     if (!runtime) useHostsStore.getState().reset();
   }, [runtime]);
 
+  // Leaving the workspace drops the selection. Reloading the host list is what
+  // refreshes connection state; the workspace never caches an authorization.
+  const exitWorkspace = () => {
+    setActiveHost(null);
+    setView("hosts");
+  };
+
+  const openWorkspace = (host: HostSummary) => {
+    setActiveHost(host);
+    setView("workspace");
+  };
+
   const active = navigation.find((item) => item.id === view) ?? navigation[0];
   const modeLabel = runtime?.mode === "mock" ? "MOCK" : runtime?.mode === "real" ? "REAL" : "RUNTIME";
   const modeNote = runtime?.mode === "mock"
@@ -80,6 +84,8 @@ export default function App() {
       : status === "error"
         ? "初始化失败 · 未降级到 mock"
         : "正在初始化…";
+
+  const workspaceReady = view === "workspace" && runtime !== null && activeHost !== null;
 
   return (
     <div className="app-frame">
@@ -93,18 +99,27 @@ export default function App() {
         </header>
 
         <nav className="nav-list" aria-label="主导航">
-          {navigation.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className="nav-item"
-              aria-current={view === item.id ? "page" : undefined}
-              onClick={() => setView(item.id)}
-            >
-              <span className="nav-item-label">{item.label}</span>
-              <span className="nav-item-hint">{item.hint}</span>
-            </button>
-          ))}
+          {navigation.map((item) => {
+            const needsHost = item.id === "workspace" && activeHost === null;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="nav-item"
+                aria-current={view === item.id ? "page" : undefined}
+                onClick={() => {
+                  if (item.id === "workspace" && activeHost === null) {
+                    setView("hosts");
+                    return;
+                  }
+                  setView(item.id);
+                }}
+              >
+                <span className="nav-item-label">{item.label}</span>
+                <span className="nav-item-hint">{needsHost ? "选择主机" : item.hint}</span>
+              </button>
+            );
+          })}
         </nav>
 
         <div className="nav-spacer" />
@@ -112,12 +127,13 @@ export default function App() {
         <section className="nav-runtime" aria-label="运行时状态">
           <span className={`mode-badge mode-${runtime?.mode ?? "none"}`}>{modeLabel}</span>
           <p>{modeNote}</p>
+          {activeHost && <p className="nav-active-host">工作区：{activeHost.label}</p>}
           {status === "error" && error && <p className="nav-runtime-error">{error.title}</p>}
         </section>
 
         {import.meta.env.DEV && (
-          <a className="nav-dev-link" href="/runtime.html" target="_blank" rel="noreferrer">
-            开发入口 · Runtime 验证
+          <a className="nav-dev-link" href="/workspace.html" target="_blank" rel="noreferrer">
+            开发入口 · 工作区独立视图
           </a>
         )}
 
@@ -132,8 +148,29 @@ export default function App() {
             <span className={`mode-badge mode-${runtime?.mode ?? "none"}`}>{modeLabel}</span>
           </div>
         </header>
-        <div className="workspace-body">
-          {view === "hosts" ? <HostsPage /> : <PlaceholderPage {...placeholders[view]} />}
+        <div className={`workspace-body${workspaceReady ? " workspace-body-full" : ""}`}>
+          {view === "hosts" ? (
+            <HostsPage onOpenWorkspace={openWorkspace} />
+          ) : view === "workspace" ? (
+            workspaceReady && runtime && activeHost ? (
+              <WorkspacePanel
+                key={activeHost.hostId}
+                client={runtime.client}
+                host={activeHost}
+                confirmation={runtime.mockConfirmation}
+                onExit={exitWorkspace}
+              />
+            ) : (
+              <PlaceholderPage
+                title="工作区"
+                phase="需要先选择主机"
+                description="从主机页选择一台主机进入工作区。终端和 AI 对话都绑定在当前会话上。"
+                dependencies={["session_connect", "terminal_attach", "ai_send_message"]}
+              />
+            )
+          ) : (
+            <PlaceholderPage {...placeholders[view]} />
+          )}
         </div>
       </main>
 

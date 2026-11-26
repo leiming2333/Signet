@@ -1,8 +1,8 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+﻿import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { HostInput } from "../bindings";
+import type { HostInput, HostSummary } from "../bindings";
 import { createMockRuntime, type MockRuntime } from "../lib/runtime/mock";
 import { useHostsStore } from "../stores/hosts";
 import { useRuntimeStore } from "../stores/runtime";
@@ -32,11 +32,13 @@ function install(runtime: MockRuntime) {
 
 describe("HostsPage", () => {
   let runtime: MockRuntime;
+  let onOpenWorkspace: ReturnType<typeof vi.fn<(host: HostSummary) => void>>;
 
   beforeEach(() => {
     useRuntimeStore.getState().dispose();
     useHostsStore.getState().reset();
     runtime = createMockRuntime({ seed: false, development: true });
+    onOpenWorkspace = vi.fn<(host: HostSummary) => void>();
     install(runtime);
   });
 
@@ -48,7 +50,7 @@ describe("HostsPage", () => {
 
   it("shows the empty state and adds a host without any credential field", async () => {
     const user = userEvent.setup();
-    const view = render(<HostsPage />);
+    const view = render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     await screen.findByRole("heading", { name: "还没有主机" });
 
     await user.click(screen.getByRole("button", { name: "添加主机" }));
@@ -71,7 +73,7 @@ describe("HostsPage", () => {
 
   it("validates required metadata before calling the backend", async () => {
     const user = userEvent.setup();
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     await screen.findByRole("heading", { name: "还没有主机" });
     await user.click(screen.getByRole("button", { name: "添加主机" }));
     const dialog = await screen.findByRole("dialog", { name: "添加主机" });
@@ -85,7 +87,7 @@ describe("HostsPage", () => {
   it("edits a host after reading its detail from the backend", async () => {
     const user = userEvent.setup();
     await runtime.client.commands.hostsCreate(baseInput);
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     const card = await screen.findByRole("article", { name: "主机 测试主机" });
     await user.click(within(card).getByRole("button", { name: "编辑" }));
     const dialog = await screen.findByRole("dialog", { name: "编辑主机" });
@@ -101,7 +103,7 @@ describe("HostsPage", () => {
   it("confirms before deleting and reports the empty state afterwards", async () => {
     const user = userEvent.setup();
     await runtime.client.commands.hostsCreate(baseInput);
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     const card = await screen.findByRole("article", { name: "主机 测试主机" });
     await user.click(within(card).getByRole("button", { name: "删除" }));
     const dialog = await screen.findByRole("dialog", { name: "删除主机" });
@@ -116,7 +118,7 @@ describe("HostsPage", () => {
     if (challenge.status !== "hostKeyChallenge") throw new Error("Expected mock challenge");
     await runtime.client.commands.sessionResolveHostKey(challenge.challenge.challengeId, "trustAndSave");
 
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     const card = await screen.findByRole("article", { name: "主机 测试主机" });
     await user.click(within(card).getByRole("button", { name: "删除" }));
     const dialog = await screen.findByRole("dialog", { name: "删除主机" });
@@ -134,7 +136,7 @@ describe("HostsPage", () => {
     const accepted = await runtime.client.commands.sessionResolveHostKey(challenge.challenge.challengeId, "trustAndSave");
     if (accepted.status !== "connected") throw new Error("Expected mock session");
 
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     const connectedCard = await screen.findByRole("article", { name: "主机 测试主机" });
     expect(within(connectedCard).getByText("已连接")).toBeInTheDocument();
 
@@ -146,7 +148,22 @@ describe("HostsPage", () => {
     const disconnectedCard = screen.getByRole("article", { name: "主机 测试主机" });
     expect(within(disconnectedCard).getByText("已断开")).toBeInTheDocument();
     expect(within(disconnectedCard).queryByRole("button", { name: /重连/ })).not.toBeInTheDocument();
-    expect(within(disconnectedCard).getByText("连接流程未接入本页")).toBeInTheDocument();
+    // Reconnect is a manual action inside the workspace, never an automatic one.
+    expect(within(disconnectedCard).getByText(/凭据在工作区一次性输入/)).toBeInTheDocument();
+  });
+
+  it("opens the workspace from the host card without collecting a secret", async () => {
+    const host = await runtime.client.commands.hostsCreate(baseInput);
+    const view = render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+
+    await userEvent.setup().click(within(card).getByRole("button", { name: "连接" }));
+
+    expect(onOpenWorkspace).toHaveBeenCalledTimes(1);
+    expect(onOpenWorkspace).toHaveBeenCalledWith(expect.objectContaining({ hostId: host.hostId }));
+    // Navigation must not open a credential dialog on this page.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(view.container.querySelector('input[type="password"]')).toBeNull();
   });
 
   it("fails closed with a runtime error and offers retry", () => {
@@ -162,7 +179,7 @@ describe("HostsPage", () => {
         retryAfterMs: null,
       },
     });
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     const alert = screen.getByRole("alert");
     expect(within(alert).getByRole("heading", { name: "所需能力暂不可用" })).toBeInTheDocument();
     expect(within(alert).getByText("错误码：unavailable")).toBeInTheDocument();
@@ -172,14 +189,14 @@ describe("HostsPage", () => {
 
   it("shows a loading state before the runtime is ready", () => {
     useRuntimeStore.setState({ status: "idle", runtime: null, error: null });
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     expect(screen.getByRole("heading", { name: "加载中" })).toBeInTheDocument();
     expect(screen.getByText("正在初始化运行时。Mock 模式不会执行真实命令。")).toBeInTheDocument();
   });
 
   it("does not submit a second mutation while one is in flight", async () => {
     await runtime.client.commands.hostsCreate(baseInput);
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     const card = await screen.findByRole("article", { name: "主机 测试主机" });
     await userEvent.setup().click(within(card).getByRole("button", { name: "删除" }));
     const dialog = await screen.findByRole("dialog", { name: "删除主机" });
@@ -195,7 +212,7 @@ describe("HostsPage", () => {
     const storage = vi.spyOn(Storage.prototype, "setItem");
     const log = vi.spyOn(console, "log");
     const error = vi.spyOn(console, "error");
-    render(<HostsPage />);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
     await screen.findByRole("heading", { name: "还没有主机" });
     await user.click(screen.getByRole("button", { name: "添加主机" }));
     const dialog = await screen.findByRole("dialog", { name: "添加主机" });

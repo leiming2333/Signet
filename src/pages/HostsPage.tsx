@@ -39,7 +39,7 @@ function ErrorPanel({ error, onRetry, retryLabel }: { error: ErrorView; onRetry:
  * Host metadata management only. Credentials, connect, terminal and approvals
  * are separate modules; nothing here executes a command or stores a secret.
  */
-export default function HostsPage() {
+export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host: HostSummary) => void }) {
   const runtimeStatus = useRuntimeStore((state) => state.status);
   const runtime = useRuntimeStore((state) => state.runtime);
   const runtimeError = useRuntimeStore((state) => state.error);
@@ -162,6 +162,7 @@ export default function HostsPage() {
                   busy={busy}
                   loadingDetail={detailHostId === host.hostId}
                   onEdit={() => void openEdit(host)}
+                  onConnect={() => onOpenWorkspace(host)}
                   onDelete={() => {
                     clearError();
                     setDeleteTarget(host);
@@ -171,7 +172,7 @@ export default function HostsPage() {
             ))}
           </ul>
           <p className="hosts-footnote">
-            连接、主机指纹确认和凭据输入属于下一个子模块。本页不会发起 SSH 连接，也不会伪造连接状态。
+            点「连接」进入工作区。建立会话前会先要求确认主机指纹；凭据在工作区一次性输入，不在本页收集。
           </p>
         </>
       )}

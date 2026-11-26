@@ -51,6 +51,9 @@
 
 /* --- connect / challenge ------------------------------------------------- */
 
+/* Connect / challenge screen. Padded and centered on the standalone entry; the
+   app shell already provides its own frame, so the version mounted there drops
+   the extra width cap. */
 .workspace-connect {
   flex: 1 1 auto;
   overflow: auto;
@@ -58,6 +61,19 @@
   margin: 0 auto;
   padding: 40px 24px;
   width: 100%;
+  box-sizing: border-box;
+}
+
+.workspace-body .workspace-connect,
+.workspace-frame .workspace-connect {
+  padding: 32px 28px;
+  /* Mounted directly in the app shell's body, not inside `.workspace-shell`, so
+     it must supply its own full-height scroll area. */
+  flex: 1 1 auto;
+  min-height: 0;
+  max-width: none;
+  margin: 0;
+  overflow-y: auto;
 }
 
 .workspace-connect h1 {
@@ -174,6 +190,10 @@
   gap: 1px;
   background: var(--border-1, #1c2431);
   overflow: hidden;
+  min-height: 0;
+  /* When mounted inside the app shell, `app.css` would otherwise give this
+     container page padding and its own scrollbar. */
+  padding: 0;
 }
 
 .workspace-pane {

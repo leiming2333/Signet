@@ -31,16 +31,35 @@ describe("application shell", () => {
     expect(screen.getAllByText("MOCK").length).toBeGreaterThan(0);
     expect(screen.getByText("内存模拟 · 不执行真实命令")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: /^终端/ }));
-    expect(screen.getByRole("heading", { name: "终端" })).toBeInTheDocument();
+    // Workspace without a selected host must not fabricate a session.
+    await user.click(screen.getByRole("button", { name: /^工作区/ }));
+    expect(screen.getByRole("heading", { name: "主机" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /^审计/ }));
+    expect(screen.getByRole("heading", { name: "审计" })).toBeInTheDocument();
     expect(screen.getByText("本阶段未实现")).toBeInTheDocument();
-    expect(screen.getByText("terminal_attach")).toBeInTheDocument();
+    expect(screen.getByText("audit_list")).toBeInTheDocument();
     expect(screen.queryByRole("article", { name: "主机 演示服务器" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^主机/ }));
     await screen.findByRole("article", { name: "主机 演示服务器" });
     expect(storage).not.toHaveBeenCalled();
     storage.mockRestore();
+  });
+
+  it("opens the workspace from a host and returns to the host list", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const card = await screen.findByRole("article", { name: "主机 演示服务器" });
+    await user.click(within(card).getByRole("button", { name: "连接" }));
+
+    // Connecting goes through the host-key challenge for an untrusted host.
+    await screen.findByRole("heading", { name: "确认主机指纹" });
+    expect(screen.getByText(/不会自动信任/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "返回主机" }));
+    await screen.findByRole("article", { name: "主机 演示服务器" });
   });
 
   it("does not silently fall back to mock when real mode is selected", async () => {

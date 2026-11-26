@@ -36,7 +36,7 @@
 | 设置、BYOK、Ollama | 已有 mock handler，仅配置布尔值；Rust 未实现 |
 | 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 因 `REAL_CONTRACT_READY=false` 失败关闭 |
 | 前端状态管理 | Zustand 已有 runtime / hosts store 和模拟确认；终端、AI、审批、审计、设置领域 store 未实现 |
-| 连接后工作区（独立模块） | `/workspace.html`：终端 + AI 对话 + 审批卡片 + 只读审计，走 runtime，mock 可跑通；未挂入主应用导航；Rust 后端仍为 stub |
+| 连接后工作区 | 已并入主应用导航（主机页点「连接」→ 指纹确认 → 工作区）。终端 + AI 对话 + 审批卡片 + 只读审计，走 runtime，mock 可跑通；`/workspace.html` 保留为独立开发入口。Rust 后端仍为 stub |
 | 测试框架 | 已接入 Vitest + Testing Library；`pnpm test` 运行 runtime / mock / 审批 / 主机页 / 契约清单测试 |
 | Rust 测试 | `cargo test --lib` 可运行（`build.rs` 为测试目标补 Common Controls 清单，修复 0xc0000139） |
 | CSP | `tauri.conf.json` 里为 `null`，发布前必须修 |

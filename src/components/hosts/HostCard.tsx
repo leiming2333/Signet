@@ -37,10 +37,17 @@ type Props = {
   loadingDetail: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  /** Opens the workspace for this host. Credentials are still entered there. */
+  onConnect: () => void;
 };
 
-/** Presentational host card. It has no connect action in this phase. */
-export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete }: Props) {
+/**
+ * Presentational host card.
+ *
+ * "连接" only navigates to the workspace; it does not authenticate and holds no
+ * secret. The workspace owns the connect handshake and the host-key challenge.
+ */
+export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, onConnect }: Props) {
   const label = text(host.label);
   return (
     <article className="host-card" aria-label={`主机 ${label}`}>
@@ -84,13 +91,16 @@ export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete }
       )}
 
       <footer className="host-actions">
+        <button type="button" className="primary-button small" disabled={busy} onClick={onConnect}>
+          连接
+        </button>
         <button type="button" className="ghost-button small" disabled={busy || loadingDetail} onClick={onEdit}>
           {loadingDetail ? "读取中…" : "编辑"}
         </button>
         <button type="button" className="ghost-button danger small" disabled={busy} onClick={onDelete}>
           删除
         </button>
-        <span className="host-actions-note">连接流程未接入本页</span>
+        <span className="host-actions-note">凭据在工作区一次性输入，不在此页收集</span>
       </footer>
     </article>
   );

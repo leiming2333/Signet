@@ -192,6 +192,16 @@
   overflow: auto;
 }
 
+/* The connected workspace manages its own panes and needs the full area: no page
+   padding, no scrolling at this level. Scoped to the modifier so the host page
+   and placeholders keep their centered, padded layout. */
+.workspace-body.workspace-body-full {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .hosts-page,
 .placeholder-page {
   max-width: 980px;

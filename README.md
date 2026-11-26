@@ -63,7 +63,7 @@ pnpm tauri dev
 pnpm dev
 ```
 
-打开 `http://localhost:1420/`：默认进入主机元数据页，可新增、编辑、删除模拟主机；其他导航项会明确显示“本阶段未实现”，不会伪造终端、AI 或审计数据。
+打开 `http://localhost:1420/`：默认进入主机元数据页，可新增、编辑、删除模拟主机。点主机卡片上的「连接」会先要求确认主机指纹，然后进入**工作区**（左侧 xterm 模拟终端，右侧 AI 对话、审批卡片和只读审计）。「审计」「设置」两个导航项仍明确显示“本阶段未实现”，不会伪造数据。
 
 独立运行审批 / runtime 验证：
 
@@ -79,7 +79,9 @@ pnpm dev:runtime
 pnpm dev:workspace
 ```
 
-打开 `http://localhost:1420/workspace.html`：选择模拟主机 → 核对并确认指纹（未知主机不会自动信任）→ 进入工作区，左侧是 xterm 模拟终端，右侧是 AI 对话。发送一条消息会出现固定的模拟工具调用与命令提议，审批卡片只渲染后端返回的 `allowedDecisions`。这是**独立模块**，不占用主应用导航，也不改变 `index.html` 的入口行为。
+打开 `http://localhost:1420/workspace.html`：独立的工作区入口，自己去列主机。选择模拟主机 → 核对并确认指纹（未知主机不会自动信任）→ 进入工作区。发送一条消息会出现固定的模拟工具调用与命令提议，审批卡片只渲染后端返回的 `allowedDecisions`。
+
+工作区已并入主应用导航；这个独立入口保留用于单独调试工作区模块，两者复用同一个 `WorkspacePanel`，各自持有自己的 runtime。
 
 主应用、`/runtime.html` 与 `/workspace.html` 使用同一套 runtime 选择。显式选择 real 的 PowerShell 示例：
 
