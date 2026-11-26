@@ -73,7 +73,15 @@ pnpm dev:runtime
 
 打开 `http://localhost:1420/runtime.html`：连接模拟主机 → 确认模拟指纹 → 生成高危提议 → 在“命令审批”卡片中选择仅本次/拒绝（高危不显示范围授权）→ 在“模拟系统确认”中明确确认或取消 → 查看记录计数 → 模拟断线 → 手动重连。提议不会自动进入审批。
 
-主应用和 `/runtime.html` 使用同一套 runtime 选择。显式选择 real 的 PowerShell 示例：
+独立运行“连接后工作区”模块（终端 + AI 对话 + 审批 + 审计）：
+
+```bash
+pnpm dev:workspace
+```
+
+打开 `http://localhost:1420/workspace.html`：选择模拟主机 → 核对并确认指纹（未知主机不会自动信任）→ 进入工作区，左侧是 xterm 模拟终端，右侧是 AI 对话。发送一条消息会出现固定的模拟工具调用与命令提议，审批卡片只渲染后端返回的 `allowedDecisions`。这是**独立模块**，不占用主应用导航，也不改变 `index.html` 的入口行为。
+
+主应用、`/runtime.html` 与 `/workspace.html` 使用同一套 runtime 选择。显式选择 real 的 PowerShell 示例：
 
 ```powershell
 $env:VITE_BACKEND_MODE = "real"
@@ -95,6 +103,8 @@ pnpm test:watch
 ```bash
 pnpm build
 ```
+
+构建产物包含三个入口：`index.html`（主应用）、`workspace.html`（连接后工作区）、`runtime.html`（审批验证）。`vite.config.ts` 里显式声明了 `rollupOptions.input`；缺少它时 Vite 只输出 `index.html`，两个独立模块会在开发模式可用、生产构建缺失。
 
 Rust 侧检查（在 `src-tauri/` 下，`AWS_LC_SYS_PREBUILT_NASM=1` 由 `.cargo/config.toml` 自动设置）：
 

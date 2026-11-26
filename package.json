@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "dev:runtime": "vite --open /runtime.html",
+    "dev:workspace": "vite --open /workspace.html",
     "build": "tsc -b && vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
