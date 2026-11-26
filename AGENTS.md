@@ -28,7 +28,7 @@
 | Tauri 命令面 | 29 个契约命令全部注册；未实现者返回 `unavailable`，`approval_decide` 的 stub 不可能返回 approved |
 | SSH 连接、密码/私钥认证、known_hosts | 原型 `ssh_*` 5 个命令已移出注册表；`src-tauri/src/legacy/` 不参与编译；契约版本未实现 |
 | PTY、输入、resize、ack、背压、detach | 原型已移出注册表；契约版本未实现 |
-| 主机 CRUD、凭据 | 前端应用外壳和主机元数据页（列表/新增/编辑/删除）已接入 mock；凭据输入与连接流程未实现；Rust 未实现（stub） |
+| 主机 CRUD、凭据 | 前端应用外壳和主机元数据页（列表/新增/编辑/删除）已接入 mock；凭据输入与连接流程未实现；Rust 侧 SQLite 存储层已入模块树并在启动时建库，但 8 个 `hosts_*` 命令仍是 stub |
 | 会话列表、重连 | Rust 未实现（stub）；mock 有重连与失效路径；重连排到 P2 |
 | AI 对话、流式、工具调用 | 已有固定场景 mock 和流顺序 guard；没有 LLM 调用，Rust 未实现 |
 | 审批、原生确认 | 已有纯展示审批卡片、runtime 容器、mock 拦截与独立模拟系统确认；真实审批和 Rust 原生确认未实现 |

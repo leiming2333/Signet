@@ -617,6 +617,23 @@ proposalCreated(pending)
 
 未完成（后续子模块）：主机存储、凭据内存后端、SSH 传输层与挑战、PTY 流控、重连、策略、审批、原生确认、审计链、AI 与脱敏。
 
+### 14.6 主机存储层接入模块树（2026-11-26）
+
+本次只把 P1b 的存储层接入编译与启动路径，**没有**实现 `hosts_*` 命令，因此主机页仍只在 mock 模式可用。
+
+- `src-tauri/src/storage/` 进入模块树（`lib.rs` 增加 `mod storage;`）。此前该目录只是留在磁盘上、不参与编译。
+- 新增 `storage/hosts.rs`：`hosts` 表参数化 CRUD（`list` / `get` / `create` / `update` / `delete`），不持有 `Connection`、不依赖 async 与 Tauri。
+- 新增 `AppState`，在 Tauri `setup` 中打开数据库并 `manage` 注入。数据库路径为 `app_data_dir()/sshai.db`（Windows 上 `%APPDATA%\com.sshai.app\sshai.db`）。打开失败会中止启动，**不会**让主机命令在无存储的情况下运行。
+- 建库已验证：首次启动后 `PRAGMA user_version = 1`，`hosts` 与 `known_hosts` 两表及三个唯一索引均存在，`hosts` 行数为 0。
+- 错误映射保持向内收敛：新增 `StorageError::InvalidField` / `Conflict`，分别对应契约的 `invalidArgument` / `conflict` 并通过 `field` 定位；SQLite 索引名与 SQL 原文不进入 IPC。
+- `CredentialStatus` 不由存储层派生：凭据存于进程内，元数据表中任何一列都不含密码、口令或私钥内容。改 `authKind` / `keyPath` 后清除已存凭据的责任在命令层，尚未实现。
+- `updatedAt` / `createdAt` 为 UTC RFC3339 带毫秒（§3）。时间为元数据，不涉及秘密。
+
+验证：`cargo test --lib` 25 项通过（新增 17 项存储层测试）、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`cargo run --bin export_bindings`（bindings **无 diff**）、`pnpm typecheck`、`pnpm test`（89 项）全部通过；真实启动一次并确认数据库落盘。
+
+未完成：8 个 `hosts_*` 命令实现、凭据内存后端、`hostInUse` 判定（需会话表）、known_hosts 写入（P1c）、`REAL_CONTRACT_READY` 仍为 `false`。
+
+
 
 
 

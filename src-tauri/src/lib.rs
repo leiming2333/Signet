@@ -11,14 +11,55 @@
 
 mod commands;
 mod error;
+mod storage;
 mod types;
 
+use std::sync::Mutex;
+
+use rusqlite::Connection;
+use tauri::Manager;
 use tauri_specta::{collect_commands, collect_events, Builder};
 use tracing_subscriber::EnvFilter;
 
 use crate::types::audit::AuditAppendedEvent;
 use crate::types::sessions::SessionStatusEvent;
 use crate::types::terminal::TerminalClosedEvent;
+
+/// Process-wide state owned by the trusted backend.
+///
+/// `connection` is the single SQLite handle for host metadata (and, from P1c,
+/// known host keys). It is guarded by a `Mutex` because rusqlite connections are
+/// not `Sync`; the lock is only held for the duration of one statement batch.
+///
+/// The host commands land in the next P1b step and are the first readers, so the
+/// field is intentionally unread until then.
+pub struct AppState {
+    #[allow(dead_code)] // First consumer is `commands::hosts_*` (next P1b step).
+    pub database: Mutex<Connection>,
+}
+
+impl AppState {
+    /// Opens the application database under the OS app-data directory.
+    ///
+    /// A failure here is reported by the caller. Host commands must fail closed
+    /// when no database exists; nothing may fabricate an empty host list.
+    fn open(app: &tauri::AppHandle) -> Result<Self, String> {
+        let directory = app
+            .path()
+            .app_data_dir()
+            .map_err(|error| format!("cannot resolve app data directory: {error}"))?;
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("cannot create app data directory: {error}"))?;
+
+        let path = directory.join("sshai.db");
+        let connection = storage::open_database(&path)
+            .map_err(|error| format!("cannot open application database: {error}"))?;
+
+        Ok(Self {
+            database: Mutex::new(connection),
+        })
+    }
+}
 
 /// Single source of truth for the IPC surface.
 ///
@@ -115,6 +156,13 @@ pub fn run() {
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
+
+            // Open the database before the window is usable. Failing here aborts
+            // startup rather than letting host commands run without storage.
+            let state = AppState::open(app.handle())
+                .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+            app.manage(state);
+
             Ok(())
         })
         .run(tauri::generate_context!())

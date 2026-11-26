@@ -14,10 +14,17 @@ pub mod hosts;
 
 const SCHEMA_VERSION: i64 = 1;
 
-#[derive(Debug)]
+/// Storage-layer failure.
+///
+/// `InvalidField` and `Conflict` carry a field name so the command layer can map
+/// them to `invalidArgument` / `conflict` with a `field` locator, while keeping
+/// SQLite specifics (index names, SQL text) out of the webview.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StorageError {
-    Sqlite(rusqlite::Error),
+    Sqlite(String),
     UnsupportedSchema(i64),
+    InvalidField(&'static str),
+    Conflict(&'static str),
 }
 
 impl fmt::Display for StorageError {
@@ -25,17 +32,60 @@ impl fmt::Display for StorageError {
         match self {
             StorageError::Sqlite(error) => write!(formatter, "SQLite error: {error}"),
             StorageError::UnsupportedSchema(version) => {
-                write!(formatter, "database schema {version} is newer than supported")
+                write!(
+                    formatter,
+                    "database schema {version} is newer than supported"
+                )
             }
+            StorageError::InvalidField(field) => write!(formatter, "invalid field: {field}"),
+            StorageError::Conflict(field) => write!(formatter, "conflict on field: {field}"),
         }
     }
+}
+
+/// Current UTC time as RFC3339 with milliseconds, e.g. `2026-11-25T08:30:00.000Z`
+/// (`contract.md` §3). Metadata only; never applied to a secret.
+pub fn now_rfc3339_millis() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let since_epoch = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+
+    // Civil-from-days conversion (Howard Hinnant's algorithm), so this module
+    // does not need a date crate for one timestamp format.
+    let days = (since_epoch.as_secs() / 86_400) as i64;
+    let seconds_of_day = since_epoch.as_secs() % 86_400;
+    let millis = since_epoch.subsec_millis();
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = if month <= 2 { year + 1 } else { year };
+
+    let hour = seconds_of_day / 3600;
+    let minute = (seconds_of_day % 3600) / 60;
+    let second = seconds_of_day % 60;
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
 }
 
 impl std::error::Error for StorageError {}
 
 impl From<rusqlite::Error> for StorageError {
     fn from(error: rusqlite::Error) -> Self {
-        StorageError::Sqlite(error)
+        StorageError::Sqlite(error.to_string())
     }
 }
 
@@ -55,7 +105,11 @@ pub fn open_database(path: &Path) -> Result<Connection, StorageError> {
     Ok(connection)
 }
 
-#[cfg(test)]
+/// Opens an in-memory database with the schema applied.
+///
+/// Used by tests today. Kept out of the `#[cfg(test)]` gate so storage tests in
+/// sibling modules (and later integration tests) share one setup path.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn open_in_memory() -> Result<Connection, StorageError> {
     let connection = Connection::open_in_memory()?;
     configure(&connection)?;
