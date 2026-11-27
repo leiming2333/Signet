@@ -3,10 +3,10 @@
 Tauri 2 + Rust + React 19 的桌面 SSH 工作区。当前仓库处于前后端分层交付阶段：
 
 - 前端已有应用外壳、主机元数据页面（mock）和审批卡片 / runtime 验证入口
-- Rust 已注册 29 个契约命令与 3 个事件，但业务实现仍是失败关闭的 stub
+- Rust 已注册 29 个契约命令与 3 个事件；P1b 的 8 个 `hosts_*` 已真实实现（SQLite 落盘 + 内存凭据），其余仍是失败关闭的 stub
 - 真实 SSH、PTY、审批、审计和 AI 尚未接入
 
-新增 **应用外壳 + 主机元数据页**（mock 可运行）和 **Runtime / Mock 基础模块 + 审批子模块**（独立入口 `/runtime.html`）。主机页只管理名称、地址、端口和认证方式，不收集密码、私钥内容或口令。真实模式因 Rust 业务实现仍是 stub 而保持失败关闭。
+新增 **应用外壳 + 主机元数据页**（mock 可运行）和 **Runtime / Mock 基础模块 + 审批子模块**（独立入口 `/runtime.html`），以及**连接后工作区**（主机页点「连接」进入）。主机页只管理名称、地址、端口和认证方式，不收集密码、私钥内容或口令。真实模式下主机数据已持久化到本地 SQLite；连接、终端、AI、审批、审计仍是 stub。
 
 目标行为和安全约束以 `PRD.md`、`contract.md`、`AGENTS.md` 为准。`src/bindings.ts` 是由 tauri-specta 生成的契约文件，不能手改；生成物存在不代表对应 Rust 业务能力已实现。
 
@@ -84,13 +84,12 @@ pnpm dev:workspace
 工作区已并入主应用导航；这个独立入口保留用于单独调试工作区模块，两者复用同一个 `WorkspacePanel`，各自持有自己的 runtime。
 
 主应用、`/runtime.html` 与 `/workspace.html` 使用同一套 runtime 选择。显式选择 real 的 PowerShell 示例：
-
 ```powershell
 $env:VITE_BACKEND_MODE = "real"
 pnpm dev
 ```
 
-当前会显示真实契约不可用，不会自动降级到 mock。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
+当前 real 模式**按能力开放**：主机 CRUD 的 8 个命令已实现，数据会真实写入 `%APPDATA%\com.sshai.app\sshai.db`；其余命令（会话、终端、AI、审批、审计、设置）仍是 stub，调用返回 `unavailable`，不会自动降级到 mock。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
 
 前端验证：
 

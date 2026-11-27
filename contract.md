@@ -633,6 +633,22 @@ proposalCreated(pending)
 
 未完成：8 个 `hosts_*` 命令实现、凭据内存后端、`hostInUse` 判定（需会话表）、known_hosts 写入（P1c）、`REAL_CONTRACT_READY` 仍为 `false`。
 
+### 14.7 P1b 主机持久化与凭据后端（2026-11-27）
+
+P1b 交付完成，8 个 `hosts_*` 命令从 `unavailable` stub 变为真实实现。
+
+- **持久化**：`hosts` 表落盘到 `app_data_dir()/sshai.db`（Windows: `%APPDATA%\com.sshai.app\sshai.db`）。参数化 CRUD，`label`（大小写不敏感）与 `host+port+username` 各有唯一约束。文件权限在 Unix 收紧为 `0o600`。
+- **凭据**：新增 `src-tauri/src/credentials/`，进程内 `HashMap<hostId, Zeroizing<String>>`。`persist: true` 一律返回 `credentialStoreUnavailable`（钥匙串尚未接入，不得谎称已保存）。覆盖、清除、删除主机时旧的 `Zeroizing` 值被擦除。
+- **凭据失效联动**（契约 §5.1 规则）：`hosts_update` 检测到 `authKind` 或 `keyPath` 变化时清除该主机凭据；`hosts_delete` 同时清除内存凭据。
+- **`hostInUse` 未实现**：需要活动会话表，属 P1c。当前删除主机不会因会话被拒。
+- **`HostConnection` 恒为 `idle`**：会话层尚不存在，不得伪造连接状态。
+- **错误映射**：`StorageError::Conflict` → `conflict` + `field`，`InvalidField` → `invalidArgument` + `field`；SQLite 原文、SQL 文本、文件路径一律不进入 IPC message。
+- **前端按能力开放**：`src/lib/runtime/real.ts` 的 `DELIVERED_COMMANDS` 只放行这 8 个命令。其余命令、事件订阅、`channels.terminal` / `channels.ai` 继续返回 `unavailable`。`REAL_CONTRACT_READY` 仍为 `false`，因为完整流程还需要 `session_*` / `terminal_*`。
+- **验证**：通过 WebView2 CDP 驱动真实 Tauri 窗口（`VITE_BACKEND_MODE=real`），新增 / 读取 / 编辑主机，并在 SQLite 中核对到正确 UTF-8 与 `updated > created` 的时间戳。`cargo test --lib` 44 项、`pnpm test` 96 项、clippy/fmt 全部通过，`export_bindings` 无 diff。
+
+未完成：`hostInUse`、钥匙串持久化、`session_*`、`terminal_*`。
+
+
 
 
 

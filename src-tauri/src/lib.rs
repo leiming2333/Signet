@@ -10,6 +10,7 @@
 //! crate by tauri-specta and must never be edited by hand.
 
 mod commands;
+mod credentials;
 mod error;
 mod storage;
 mod types;
@@ -21,21 +22,22 @@ use tauri::Manager;
 use tauri_specta::{collect_commands, collect_events, Builder};
 use tracing_subscriber::EnvFilter;
 
+use crate::credentials::CredentialStore;
 use crate::types::audit::AuditAppendedEvent;
 use crate::types::sessions::SessionStatusEvent;
 use crate::types::terminal::TerminalClosedEvent;
 
 /// Process-wide state owned by the trusted backend.
 ///
-/// `connection` is the single SQLite handle for host metadata (and, from P1c,
+/// `database` is the single SQLite handle for host metadata (and, from P1c,
 /// known host keys). It is guarded by a `Mutex` because rusqlite connections are
 /// not `Sync`; the lock is only held for the duration of one statement batch.
 ///
-/// The host commands land in the next P1b step and are the first readers, so the
-/// field is intentionally unread until then.
+/// `credentials` holds one-shot secrets in memory only. It is a separate lock so
+/// a slow host query cannot block a credential clear.
 pub struct AppState {
-    #[allow(dead_code)] // First consumer is `commands::hosts_*` (next P1b step).
     pub database: Mutex<Connection>,
+    pub credentials: Mutex<CredentialStore>,
 }
 
 impl AppState {
@@ -57,6 +59,7 @@ impl AppState {
 
         Ok(Self {
             database: Mutex::new(connection),
+            credentials: Mutex::new(CredentialStore::new()),
         })
     }
 }

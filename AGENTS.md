@@ -28,13 +28,13 @@
 | Tauri 命令面 | 29 个契约命令全部注册；未实现者返回 `unavailable`，`approval_decide` 的 stub 不可能返回 approved |
 | SSH 连接、密码/私钥认证、known_hosts | 原型 `ssh_*` 5 个命令已移出注册表；`src-tauri/src/legacy/` 不参与编译；契约版本未实现 |
 | PTY、输入、resize、ack、背压、detach | 原型已移出注册表；契约版本未实现 |
-| 主机 CRUD、凭据 | 前端应用外壳和主机元数据页（列表/新增/编辑/删除）已接入 mock；凭据输入与连接流程未实现；Rust 侧 SQLite 存储层已入模块树并在启动时建库，但 8 个 `hosts_*` 命令仍是 stub |
+| 主机 CRUD、凭据 | P1b 完成：8 个 `hosts_*` 命令已接 SQLite 持久化 + 内存凭据后端，数据真正落盘；`persist: true` 仍返回 `credentialStoreUnavailable`。前端主机页在 real 模式下已可用 |
 | 会话列表、重连 | Rust 未实现（stub）；mock 有重连与失效路径；重连排到 P2 |
 | AI 对话、流式、工具调用 | 已有固定场景 mock 和流顺序 guard；没有 LLM 调用，Rust 未实现 |
 | 审批、原生确认 | 已有纯展示审批卡片、runtime 容器、mock 拦截与独立模拟系统确认；真实审批和 Rust 原生确认未实现 |
 | 审计、哈希链、命令加密 | 已有只读 mock handler 和模拟校验；没有真实存储、加密或 HMAC 实现 |
 | 设置、BYOK、Ollama | 已有 mock handler，仅配置布尔值；Rust 未实现 |
-| 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 因 `REAL_CONTRACT_READY=false` 失败关闭 |
+| 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 按能力开放：P1b 的 8 个 `hosts_*` 已可用，其余命令与 channel 仍失败关闭 |
 | 前端状态管理 | Zustand 已有 runtime / hosts store 和模拟确认；终端、AI、审批、审计、设置领域 store 未实现 |
 | 连接后工作区 | 已并入主应用导航（主机页点「连接」→ 指纹确认 → 工作区）。终端 + AI 对话 + 审批卡片 + 只读审计，走 runtime，mock 可跑通；`/workspace.html` 保留为独立开发入口。Rust 后端仍为 stub |
 | 测试框架 | 已接入 Vitest + Testing Library；`pnpm test` 运行 runtime / mock / 审批 / 主机页 / 契约清单测试 |
@@ -43,9 +43,11 @@
 
 现有 `src/lib/api.ts` 是原型期的手写 invoke 封装，属于遗留代码。新功能不要继续往里加函数；迁移到 `src/lib/runtime/` 和 `src/bindings.ts`。
 
-Runtime 基础模块的独立开发入口是 `/runtime.html`（`pnpm dev:runtime`）。主应用 `App.tsx` 现在使用同一 runtime 选择，默认页面是主机元数据页；它仍不是完整产品验收入口。`src/lib/runtime/real.ts` 中 `REAL_CONTRACT_READY` 当前为 false；必须由后续后端契约交付和真实验证后才能开放，不可用环境变量绕过。
+Runtime 基础模块的独立开发入口是 `/runtime.html`（`pnpm dev:runtime`）。主应用 `App.tsx` 现在使用同一 runtime 选择，默认页面是主机元数据页；它仍不是完整产品验收入口。
 
-主机页只管理 `HostSummary` / `HostInput` 元数据，不收集密码、口令或私钥内容。新增、编辑、删除均由 mock 后端校验；真实后端未实现前，主机页只在 mock 模式可用，real 模式失败关闭。旧 `AppPrototype.tsx`、`ConnectPanel.tsx`、`TerminalView.tsx` 和 `src/lib/api.ts` 保留为未挂载的迁移参考，不要重新路由到它们。
+`src/lib/runtime/real.ts` 采用**按能力开放**，不是单一总开关：`DELIVERED_COMMANDS` 列出已实现的 Rust 命令（当前是 P1b 的 8 个 `hosts_*`），其余命令、事件订阅和两个 channel 一律返回 `unavailable`。`REAL_CONTRACT_READY` 仍为 `false`，因为完整用户流程还需要 `session_*` / `terminal_*`（P1c/P1d）。不要用环境变量绕过这个门禁。
+
+主机页只管理 `HostSummary` / `HostInput` 元数据，不收集密码、口令或私钥内容。real 模式下主机 CRUD 已真实落盘到 `app_data_dir/sshai.db`；mock 模式仍只存内存。凭据输入、连接流程与主机指纹挑战仍未实现。旧 `AppPrototype.tsx`、`ConnectPanel.tsx`、`TerminalView.tsx` 和 `src/lib/api.ts` 保留为未挂载的迁移参考，不要重新路由到它们。
 
 范围授权复用语义已定稿（契约 v1.1 §9.3）：范围命中不弹原生确认框，但后端必须完成全量复算（能力集合、目标类别、风险上限、会话代际、15 分钟 TTL）。mock 仍不复用范围，因此“范围命中”场景只能在 Rust 侧验收，前端不得据此声称通过。
 

@@ -35,3 +35,4 @@ tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-serde = "=0.0.15"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+zeroize = "1.9.2"
