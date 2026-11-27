@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import HostsPage from "./pages/HostsPage";
 import PlaceholderPage from "./pages/PlaceholderPage";
+import SettingsPage from "./pages/SettingsPage";
 import WorkspacePanel from "./pages/workspace/WorkspacePanel";
 import MockConfirmationHost from "./pages/runtime/MockConfirmationHost";
 import type { HostSummary } from "./bindings";
@@ -16,10 +17,10 @@ const navigation: Array<{ id: View; label: string; hint: string }> = [
   { id: "hosts", label: "主机", hint: "元数据" },
   { id: "workspace", label: "工作区", hint: "终端 + AI" },
   { id: "audit", label: "审计", hint: "未实现" },
-  { id: "settings", label: "设置", hint: "未实现" },
+  { id: "settings", label: "设置", hint: "模型" },
 ];
 
-const placeholders: Record<Exclude<View, "hosts" | "workspace">, {
+const placeholders: Record<Exclude<View, "hosts" | "workspace" | "settings">, {
   title: string;
   phase: string;
   description: string;
@@ -30,12 +31,6 @@ const placeholders: Record<Exclude<View, "hosts" | "workspace">, {
     phase: "Phase 2 · 未实现",
     description: "真实审计写入、哈希链、加密和校验尚未实现；不使用假审计记录冒充真实结果。",
     dependencies: ["audit_list", "audit_get", "audit_verify"],
-  },
-  settings: {
-    title: "设置",
-    phase: "Phase 3 · 未实现",
-    description: "模型配置与 API Key 存储尚未接入；本页不会收集或缓存任何密钥。",
-    dependencies: ["settings_get", "settings_update_llm", "settings_set_api_key", "settings_clear_api_key"],
   },
 };
 
@@ -168,6 +163,8 @@ export default function App() {
                 dependencies={["session_connect", "terminal_attach", "ai_send_message"]}
               />
             )
+          ) : view === "settings" ? (
+            <SettingsPage />
           ) : (
             <PlaceholderPage {...placeholders[view]} />
           )}

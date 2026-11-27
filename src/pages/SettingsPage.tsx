@@ -1,0 +1,348 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { LlmProvider, LlmSettingsInput } from "../bindings";
+import SegmentedControl from "../components/common/SegmentedControl";
+import { toErrorView, type ErrorView } from "../lib/errors";
+import { PROVIDER_PROFILES, isPresetModel, presetsFor } from "../lib/settings/model-presets";
+import { useRuntimeStore } from "../stores/runtime";
+
+type LoadState = "loading" | "ready" | "error";
+
+/**
+ * LLM settings page.
+ *
+ * Security notes:
+ * - the API key is a **single-shot** value: it lives in a ref + uncontrolled
+ *   `<input type="password">`, never in React state or Zustand, and the DOM value
+ *   is cleared after submit/cancel/unmount (AGENTS.md §4 rule 2);
+ * - the page only ever reads back `apiKeyConfigured: boolean`, never the key;
+ * - choosing a model preset touches the form only — nothing contacts a provider.
+ *
+ * The model field is free text on purpose: the contract has no "list models"
+ * command, so a fixed dropdown would silently forbid valid model names.
+ */
+export default function SettingsPage() {
+  const runtimeStatus = useRuntimeStore((state) => state.status);
+  const runtime = useRuntimeStore((state) => state.runtime);
+
+  const [state, setState] = useState<LoadState>("loading");
+  const [error, setError] = useState<ErrorView | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const [provider, setProvider] = useState<LlmProvider>("ollama");
+  const [baseUrl, setBaseUrl] = useState(PROVIDER_PROFILES.ollama.defaultBaseUrl);
+  const [model, setModel] = useState("");
+  const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [modelTouched, setModelTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  /** Uncontrolled one-shot secret. Never mirrored into React state. */
+  const apiKeyRef = useRef<HTMLInputElement>(null);
+
+  const clearApiKeyInput = useCallback(() => {
+    if (apiKeyRef.current) apiKeyRef.current.value = "";
+  }, []);
+
+  const client = runtime?.client ?? null;
+
+  useEffect(() => {
+    if (!client) return;
+    let active = true;
+    setState("loading");
+    void (async () => {
+      try {
+        const settings = await client.commands.settingsGet();
+        if (!active) return;
+        setProvider(settings.llm.provider);
+        setBaseUrl(settings.llm.baseUrl);
+        setModel(settings.llm.model);
+        setApiKeyConfigured(settings.llm.apiKeyConfigured);
+        setState("ready");
+      } catch (reason) {
+        if (!active) return;
+        setError(toErrorView(reason));
+        setState("error");
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  // The secret must not survive unmount.
+  useEffect(() => clearApiKeyInput, [clearApiKeyInput]);
+
+  const profile = PROVIDER_PROFILES[provider];
+
+  const chooseProvider = (next: LlmProvider) => {
+    if (next === provider) return;
+    setProvider(next);
+    setModelTouched(false);
+    // Switching provider resets the endpoint to that provider's default: an
+    // OpenAI base URL left behind would point an Ollama request at the internet.
+    setBaseUrl(PROVIDER_PROFILES[next].defaultBaseUrl);
+    setModel("");
+    setNotice(null);
+  };
+
+  const choosePreset = (nextModel: string) => {
+    setModel(nextModel);
+    setModelTouched(true);
+    setNotice(null);
+  };
+
+  const save = async () => {
+    if (!client || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const input: LlmSettingsInput = { provider, baseUrl: baseUrl.trim(), model: model.trim() };
+      const settings = await client.commands.settingsUpdateLlm(input);
+      setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      setNotice("模型设置已保存。");
+    } catch (reason) {
+      setError(toErrorView(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveApiKey = async () => {
+    if (!client || busy) return;
+    const value = apiKeyRef.current?.value ?? "";
+    if (!value.trim()) {
+      setError({
+        title: "请输入 API Key",
+        recovery: "API Key 只在提交时一次性读取，不会保存到页面状态。",
+        code: "invalidArgument",
+        retryable: false,
+        field: "apiKey",
+        retryAfterMs: null,
+      });
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const settings = await client.commands.settingsSetApiKey(value);
+      setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      setNotice("API Key 已提交。页面不会回读或显示它。");
+    } catch (reason) {
+      setError(toErrorView(reason));
+    } finally {
+      // Clear the DOM value regardless of outcome; also drops the local copy.
+      clearApiKeyInput();
+      setBusy(false);
+    }
+  };
+
+  const clearApiKey = async () => {
+    if (!client || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const settings = await client.commands.settingsClearApiKey();
+      setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      setNotice("已清除保存的 API Key。");
+    } catch (reason) {
+      setError(toErrorView(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (runtimeStatus === "idle" || runtimeStatus === "loading" || state === "loading") {
+    return (
+      <section className="panel loading-panel" aria-busy="true" aria-live="polite">
+        <span className="panel-spinner" aria-hidden="true" />
+        <div>
+          <h2>加载中</h2>
+          <p>正在读取设置。本页不会显示任何已保存的密钥。</p>
+        </div>
+      </section>
+    );
+  }
+
+  if (!client || state === "error") {
+    return (
+      <section className="panel error-panel" role="alert">
+        <p className="panel-eyebrow">无法读取设置</p>
+        <h2>{error?.title ?? "设置不可用"}</h2>
+        <p>{error?.recovery ?? "后端未就绪，本页不会显示默认值并假装成功。"}</p>
+        {error && <p className="panel-error-code">错误码：{error.code}</p>}
+      </section>
+    );
+  }
+
+  return (
+    <section className="settings-page">
+      <header className="page-header">
+        <div>
+          <p className="page-eyebrow">模型</p>
+          <h1>设置</h1>
+          <p className="page-description">
+            选择 AI 使用的模型。API Key 只在提交时一次性读取，页面不会回读、显示或缓存它。
+          </p>
+        </div>
+      </header>
+
+      {error && (
+        <div className="alert error" role="alert">
+          <strong>{error.title}</strong>
+          <p>{error.recovery}</p>
+          {error.field && <p className="panel-error-code">相关字段：{error.field}</p>}
+        </div>
+      )}
+      {notice && (
+        <p className="settings-notice" role="status">
+          {notice}
+        </p>
+      )}
+
+      <div className="settings-grid">
+        <section className="panel settings-panel">
+          <h2>模型服务</h2>
+
+          <div className="field">
+            <span>提供方</span>
+            <SegmentedControl
+              label="模型提供方"
+              value={provider}
+              onChange={chooseProvider}
+              disabled={busy}
+              options={[
+                { value: "ollama", label: "Ollama 本地" },
+                { value: "openaiCompatible", label: "OpenAI 兼容" },
+              ]}
+            />
+            <small className="field-hint">{profile.help}</small>
+          </div>
+
+          <label className="field">
+            <span>Base URL</span>
+            <input
+              value={baseUrl}
+              onChange={(event) => setBaseUrl(event.target.value)}
+              placeholder={profile.defaultBaseUrl}
+              maxLength={512}
+              aria-label="Base URL"
+              disabled={busy}
+            />
+            <small className="field-hint">
+              接口根路径，不要带查询参数或片段；非本机地址必须使用 https。
+            </small>
+          </label>
+
+          <label className="field">
+            <span>模型</span>
+            <input
+              value={model}
+              onChange={(event) => {
+                setModel(event.target.value);
+                setModelTouched(true);
+              }}
+              placeholder="选择下方预设，或直接输入模型名"
+              maxLength={128}
+              aria-label="模型名称"
+              disabled={busy}
+            />
+            {model && isPresetModel(provider, model) && (
+              <small className="field-hint">
+                {presetsFor(provider).find((preset) => preset.model === model)?.note}
+              </small>
+            )}
+            {model && !isPresetModel(provider, model) && !modelTouched && (
+              <small className="field-hint">自定义模型名，将原样发送给该提供方。</small>
+            )}
+          </label>
+
+          <div className="field">
+            <span>预设模型</span>
+            <div className="model-presets" role="group" aria-label="预设模型">
+              {presetsFor(provider).map((preset) => (
+                <button
+                  key={preset.model}
+                  type="button"
+                  className={`model-preset${model === preset.model ? " selected" : ""}`}
+                  aria-pressed={model === preset.model}
+                  disabled={busy}
+                  onClick={() => choosePreset(preset.model)}
+                >
+                  <strong>{preset.label}</strong>
+                  <span className="model-preset-id">{preset.model}</span>
+                  <span className="model-preset-note">{preset.note}</span>
+                </button>
+              ))}
+            </div>
+            <small className="field-hint">
+              预设只是填表建议，不会联网查询可用模型；可接受的名称以提供方为准。
+            </small>
+          </div>
+
+          <div className="settings-actions">
+            <button
+              type="button"
+              className="primary-button"
+              disabled={busy || !model.trim() || !baseUrl.trim()}
+              onClick={() => void save()}
+            >
+              {busy ? "保存中…" : "保存模型设置"}
+            </button>
+          </div>
+        </section>
+
+        <section className="panel settings-panel">
+          <h2>API Key</h2>
+          <p className="settings-key-status" role="status">
+            当前状态：
+            <strong>{apiKeyConfigured ? "已配置" : "未配置"}</strong>
+            {profile.requiresApiKey ? "（该提供方通常需要密钥）" : "（本地服务通常不需要）"}
+          </p>
+
+          {/*
+            Uncontrolled on purpose: the value is read from the DOM only at submit
+            time and cleared immediately. It never enters React state or Zustand.
+          */}
+          <label className="field">
+            <span>{apiKeyConfigured ? "替换 API Key" : "设置 API Key"}</span>
+            <input
+              ref={apiKeyRef}
+              type="password"
+              name="llm-api-key"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={8192}
+              placeholder="粘贴后将一次性提交"
+              aria-label="API Key"
+              disabled={busy}
+            />
+            <small className="field-hint">
+              提交后输入框立即清空；页面只保留「已配置/未配置」，无法回读密钥本身。
+            </small>
+          </label>
+
+          <div className="settings-actions">
+            <button type="button" className="primary-button" disabled={busy} onClick={() => void saveApiKey()}>
+              提交 API Key
+            </button>
+            <button
+              type="button"
+              className="ghost-button danger"
+              disabled={busy || !apiKeyConfigured}
+              onClick={() => void clearApiKey()}
+            >
+              清除已保存密钥
+            </button>
+          </div>
+
+          <p className="dialog-note" role="note">
+            远端模型的使用会产生数据外发。SSHAI 不会默认开启遥测；模型请求内容仍受审批与脱敏规则约束，但这些能力在 Rust 侧尚未实现。
+          </p>
+        </section>
+      </div>
+    </section>
+  );
+}

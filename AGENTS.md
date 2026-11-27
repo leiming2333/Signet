@@ -33,7 +33,7 @@
 | AI 对话、流式、工具调用 | 已有固定场景 mock 和流顺序 guard；没有 LLM 调用，Rust 未实现 |
 | 审批、原生确认 | 已有纯展示审批卡片、runtime 容器、mock 拦截与独立模拟系统确认；真实审批和 Rust 原生确认未实现 |
 | 审计、哈希链、命令加密 | 已有只读 mock handler 和模拟校验；没有真实存储、加密或 HMAC 实现 |
-| 设置、BYOK、Ollama | 已有 mock handler，仅配置布尔值；Rust 未实现 |
+| 设置、BYOK、Ollama | 前端设置页已实现：提供方切换（Ollama / OpenAI 兼容）、Base URL、模型选择（预置建议 + 自由输入）、API Key 一次性提交/清除。Rust 侧 `settings_*` 仍是 stub，因此 real 模式下本页失败关闭 |
 | 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 按能力开放：P1b 的 8 个 `hosts_*` 已可用，其余命令与 channel 仍失败关闭 |
 | 前端状态管理 | Zustand 已有 runtime / hosts store 和模拟确认；终端、AI、审批、审计、设置领域 store 未实现 |
 | 连接后工作区 | 已并入主应用导航（主机页点「连接」→ 指纹确认 → 工作区）。终端 + AI 对话 + 审批卡片 + 只读审计，走 runtime，mock 可跑通；`/workspace.html` 保留为独立开发入口。Rust 后端仍为 stub |

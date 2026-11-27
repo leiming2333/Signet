@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent,
 
 import type { AuthKind, HostDetail, HostInput } from "../../bindings";
 import type { ErrorView } from "../../lib/errors";
+import SegmentedControl from "../common/SegmentedControl";
 
 type Field = "label" | "host" | "port" | "username" | "authKind" | "keyPath";
 type FieldErrors = Partial<Record<Field, string>>;
@@ -168,24 +169,15 @@ export default function HostFormDialog({ initial, busy, error, onSubmit, onCance
 
         <div className="field">
           <span>认证方式</span>
-          <div className="auth-choice" role="group" aria-label="认证方式">
-            <button
-              type="button"
-              className={authKind === "privateKey" ? "active" : undefined}
-              aria-pressed={authKind === "privateKey"}
-              onClick={() => setAuthKind("privateKey")}
-            >
-              私钥
-            </button>
-            <button
-              type="button"
-              className={authKind === "password" ? "active" : undefined}
-              aria-pressed={authKind === "password"}
-              onClick={() => setAuthKind("password")}
-            >
-              密码
-            </button>
-          </div>
+          <SegmentedControl
+            label="认证方式"
+            value={authKind}
+            onChange={setAuthKind}
+            options={[
+              { value: "privateKey", label: "私钥" },
+              { value: "password", label: "密码" },
+            ]}
+          />
           {fieldError("authKind") && <small className="field-error">{fieldError("authKind")}</small>}
         </div>
 
