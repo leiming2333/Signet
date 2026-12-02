@@ -557,14 +557,14 @@ proposalCreated(pending)
 |---|---|---|
 | IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（29 命令 / 3 事件 / 42 错误码） | 完成 |
 | 命令注册与错误模型 | 29 命令全部注册；42 码闭集 + `retryable` 派生；未实现者返回 `unavailable` | P1a 完成 |
-| SSH 连接、密码/私钥认证、known_hosts | 原型 `ssh_*` 已移出注册表；契约版本尚未实现 | P1c |
-| PTY、resize、ack、背压、detach | 原型已移出注册表；契约版本尚未实现 | P1d |
-| 主机 CRUD、凭据内存后端 | 前端应用外壳与主机元数据页（列表/新增/编辑/删除）已接入 mock；凭据输入与连接流程未实现；Rust 未实现（stub） | P1b |
-| 会话列表、重连 | 未实现（stub）；重连排到 P2 | P1c / P2 |
-| AI 对话、流式、工具调用 | 前端 mock 已有；Rust 未实现 | P3 |
+| SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
+| PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
+| 主机 CRUD、凭据内存后端 | P1b 完成：8 个 `hosts_*` 命令接 SQLite + 内存凭据；`connection` 由活动会话派生，`lastConnectedAt` 在成功连接后写回 | 完成 |
+| 会话列表、重连 | P2b 完成：`session_reconnect` 先退役旧会话与 PTY，再以钉死指纹重连；密钥变化硬拒绝。`session-status` 事件已交付（连接/断开/关闭/重连/失败），传输断开由后台观察 `Handle::is_closed` 检测。审批状态机仍待 P2b 其余部分 | P2 |
+| AI 对话、流式、工具调用 | P3 文本对话完成：`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON 与 OpenAI 兼容 SSE），事件按 `seq` 连续、`runFinished` 唯一；工具调用、命令提议与执行尚未实现 | P3（工具待 P2b） |
 | 审批、Rust 原生确认 | 前端审批卡片与 mock 全流程已有；Rust 未实现，stub 不可能返回 approved | P2 |
-| 审计、哈希链、加密命令 | 前端 mock 已有；Rust 未实现 | P2 |
-| 设置、BYOK、Ollama | 前端 mock 已有；Rust 未实现 | P3 |
+| 审计、哈希链、加密命令 | P2a 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现，连接/断开写 `connection` 记录。提议/审批/执行记录待 P2b | P2 |
+| 设置、BYOK、Ollama | 设置后端完成：4 个 `settings_*` 命令真实实现。非秘密配置（provider / baseUrl / model）存 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。LLM 调用本身仍属 P3 | 完成（配置面） |
 
 契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
 
@@ -647,6 +647,118 @@ P1b 交付完成，8 个 `hosts_*` 命令从 `unavailable` stub 变为真实实�
 - **验证**：通过 WebView2 CDP 驱动真实 Tauri 窗口（`VITE_BACKEND_MODE=real`），新增 / 读取 / 编辑主机，并在 SQLite 中核对到正确 UTF-8 与 `updated > created` 的时间戳。`cargo test --lib` 44 项、`pnpm test` 96 项、clippy/fmt 全部通过，`export_bindings` 无 diff。
 
 未完成：`hostInUse`、钥匙串持久化、`session_*`、`terminal_*`。
+
+### 14.8 P1c SSH 传输层与会话（2026-11-27）
+
+P1c 交付完成，`sessions_list`、`session_connect`、`session_resolve_host_key`、`session_close` 从 `unavailable` stub 变为真实实现。没有新增 command、event、错误码或字段，`export_bindings` 无 diff。
+
+- **传输层**：新增 `src-tauri/src/ssh/`。核心是两步握手——先用 `probe` 只读观察服务端主机密钥，再由调用方决定信任与否；`connect_authenticated` 只接受调用方钉死的指纹，握手期间换成另一把密钥一律按 `hostKeyChanged` 拒绝。连接与认证各 20 秒超时，超时映射为 `hostUnreachable` / `authFailed`，`russh` 原始错误文本不进入 IPC。
+- **known_hosts**：新增 `src-tauri/src/storage/known_hosts.rs`，按 `host + port + keyType` 建唯一约束，应用数据库为权威存储；`trustAndSave` 成功认证后 best-effort 追加到 `~/.ssh/known_hosts`，镜像失败只记录 warning，不影响信任结果（契约 §5.2）。删除主机时一并删除其指纹，重新添加必须重新确认。挑战 120 秒 TTL、单次使用，同一主机的新挑战取代旧挑战。
+- **挑战决策**：`Unknown` 只提供 `trustAndSave` / `reject`，`Changed` 只提供 `reject`（无“仍然连接”路径）。解析时区分 `challengeExpired`（存在但过期）与 `challengeNotFound`（不存在或已使用）。决策必须在该挑战的 `allowedDecisions` 内，否则 `decisionNotAllowed`。
+- **单连接约束**：会话注册表加 `connecting` 集合，同一主机的并发连接返回 `sessionBusy`；连接结束（成功、失败或提前返回）通过 RAII 释放，不会把主机永久卡在“连接中”。已有会话时 `session_connect` 幂等返回既有 `SessionInfo`（契约 §6.3）。
+- **凭据**：只在连接尝试期间从内存凭据后端复制一份 `Zeroizing<String>`，用完即擦除；密码主机在联网前先检查是否已配置，缺失返回 `credentialRequired`。私钥只传路径，口令一次性传入，私钥内容永不进入 webview。
+- **主机视图**：`HostSummary.connection` 由活动会话派生（有会话即 `connected` 且带 `sessionId`），不再恒为 `idle`；成功连接写回 `lastConnectedAt`，`updatedAt` 不变。`hostInUse` 生效：有活动会话时删除返回 `hostInUse`，不提供强制删除。
+- **前端**：新增 `components/hosts/CredentialDialog`，密码 / 私钥口令用非受控输入 + ref，提交、取消、卸载都清空 DOM；`WorkspacePanel` 增加 `needs-credential` 阶段并在凭据保存后重试连接。real 模式终端固定显示「终端尚未接入」占位，避免 `channels.terminal` 抛错把整个应用打白。事件订阅在 real 模式仍是 `unavailable`，但不再被当成连接错误展示。
+- **原型清理**：`src-tauri/src/legacy/`（原型 `ssh_*`）按 §14.3 的约定在 P1c 删除。
+
+验证：`cargo test --lib` 62 项、`pnpm test` 109 项、`pnpm typecheck`、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过，`export_bindings` 无 diff。真实桌面验收（本地 russh 测试 SSH 服务，`VITE_BACKEND_MODE=real`）：主机页 → 一次性密码 → 未知主机挑战（显示 `SHA256` 指纹）→ 信任 → 工作区显示「终端尚未接入」占位且无白屏；断开后主机卡显示已保存指纹，再次连接直接建立会话、不再要求指纹确认；新会话 ID 与首次不同。数据库核对到 `known_hosts` 行与指纹。
+
+未完成：`session_reconnect`、`session-status` 事件、真实断线检测、PTY（P1d）、钥匙串持久化。加密私钥缺口令时目前按 `credentialInvalid` 失败，不单独弹出一次口令输入重试。
+
+### 14.9 P1d PTY 与终端事件（2026-11-27）
+
+P1d 交付完成：`terminal_attach`、`terminal_write`、`terminal_resize`、`terminal_ack`、`terminal_detach` 从 `unavailable` stub 变为真实实现，`terminal-closed` 事件首次真正发出。没有新增 command、event、错误码或字段，`export_bindings` 无 diff。
+
+- **PTY**：在已认证的 SSH 会话上 `channel_open_session` → `request_pty("xterm-256color", cols, rows)` → `request_shell`，拆分读写半边后把读半边交给输出任务。一个会话同时只有一个 attachment；并发 `terminal_attach` 由 attach 预留位挡住，返回 `terminalAlreadyAttached`。
+- **通道**：`terminal_attach(..., output: Channel<ArrayBuffer>)` 只发原始字节（`RawTerminalChunk`），不做 JSON 或 base64 包装；stderr 的 ExtendedData 同样进入终端。前端把字节直接写进 xterm，字节流不经过 Zustand。
+- **背压**（契约 §8.1）：后端维护 `sent - acked`，达到 1 MiB 窗口就停止读取 SSH，直到收到累计 ack；`terminal_ack` 把大于已发送量的值截断，重复或回退的 ack 忽略不报错。窗口占满且 30 秒没有任何 ack 时关闭 PTY 并以 `ackTimeout` 发出 `terminal-closed`；无未确认字节时不启动计时。
+- **关闭语义**：远端 EOF / Close → `remoteEof`；`terminal_detach` 与会话关闭 → `userDetach`；向 webview 通道写入失败 → `backendError`；写入 SSH 失败 → `connectionLost` 并关闭 attachment。SSH 会话本身在 detach 后保留，供后续 AI 工具复用（契约 §6.3）。移除 attachment 的一方负责发事件，因此读任务与 ack 看门狗竞争也不会重复发。
+- **命令校验**：`terminal_write` 只接受人类输入，按 UTF-8 字节数校验 64 KiB 上限，不解析、不执行、不记录内容；`terminal_resize` 对 cols/rows clamp 到 20–1000 / 5–500；`terminal_ack` 对未知会话静默返回成功。会话不存在返回 `notConnected`，没有 attachment 返回 `terminalNotAttached`。
+- **错误修正**：`channel_open_session` 被服务器拒绝时映射为 `ptyUnavailable` 而不是 `notConnected`——前者是服务端策略，后者会误导用户去重连。
+- **前端**：`real.ts` 交付 `channels.terminal`（包一层 `Channel<ArrayBuffer>`，只把原始 channel 交给 bindings）与 `terminalClosed` 事件；`WorkspacePanel` 在 real 模式挂载真实 `TerminalView`，收到 `remoteEof` / `ackTimeout` / `backendError` 时显示「终端已关闭」并禁用输入，收到 `connectionLost` 时进入断线态；连接视图之外的错误现在也有可见横幅，不再静默。
+
+验证：`cargo test --lib` 71 项、`pnpm test` 109 项、`pnpm typecheck`、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过，`export_bindings` 无 diff。真实桌面验收（本地 russh 测试 SSH 服务，`VITE_BACKEND_MODE=real`）：主机页 → 一次性密码 → 指纹信任 → 工作区终端出现 `[test-sshd] pty granted xterm-256color 76x35` 与 `test$ ` 提示符；键入 `hello` 由服务器回显；输入 `exit` 后服务器关闭，终端显示 `bye`、面板提示切换为「终端已关闭 · 不自动重连」、输入禁用且无白屏。
+
+未完成：`session-status` 事件（断线只能通过 `terminal-closed` 间接感知）、`session_reconnect`、窗口占满前的提前 ack 超时（当前在窗口占满后才计时）、SFTP。
+
+### 14.10 P2a 审计存储与哈希链（2026-11-28）
+
+P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavailable` stub 变为真实实现，`audit-appended` 事件首次真正发出，连接/断开开始写入 `connection` 记录。没有新增 command、event、错误码或字段，`export_bindings` 无 diff。
+
+- **存储**：schema v2 新增 `audit_entries` 表（字段同 §10.2），并用 `BEFORE UPDATE` / `BEFORE DELETE` 触发器 `RAISE(ABORT)`。迁移是增量的：已有 v1 数据库（hosts / known_hosts）直接升级，不重建。
+- **密钥**：新增 `keyring = 4` 依赖，首次启动在系统钥匙串生成 32 字节主密钥（服务 `com.sshai.app`，账户 `audit-master-v1`，base64 文本存储）。HKDF-SHA256 派生 `chain_key` / `command_key`，info 与契约一致。钥匙串不可用时 `AppState.audit_keys = None`：连接审计跳过并记录 warn，手工终端照常可用；`audit_verify` 返回 `keyAvailable: false` 且 `valid: false`。
+- **密文**：命令用 AES-256-GCM 加密，nonce 12 字节，AAD 为 `entryId:seq:hashVersion`，只存密文与 nonce；`AuditEntry` 只返回脱敏命令与两个 SHA-256。
+- **哈希链**：`hash = HMAC-SHA256(chain_key, "sshai-audit-v1\n" + prev_hash + "\n" + canonical_json(payload))`，payload 覆盖除 `hash` 外的全部字段，`capabilities` 写为排序后的 JSON 数组并在校验时要求等于其规范化序列化。空账本第一条的 `prev_hash` 为 64 个 `0`。
+- **锚点**：`audit.head` 与数据库同目录，内容 `{seq, hash, hmac}`，HMAC 输入为 `sshai-audit-head-v1\n{seq}\n{hash}`（契约只规定字段，内部输入串在此定稿）。每次追加在事务提交后原子替换（tmp + rename）。启动时 `reconcile_head`：数据库领先锚点视为崩溃窗口并重写；锚点领先数据库视为截断、保留给 `audit_verify` 报告；空库首启写 `seq 0` 种子锚点，使空账本可校验为 `valid: true` 而不是“锚点缺失”。
+- **校验**：`audit_verify` 从头扫描 `seq` 连续性、`prev_hash` 链接、HMAC、密文 SHA-256 与 AES-GCM 认证标签，再比对锚点；尾部删除时 `firstBrokenSeq = 最大 seq + 1`。不提供任何修复入口。
+- **脱敏**：新增 `audit/redact.rs`，覆盖私钥块、`password=` / `token:` 赋值、`Authorization` / `Bearer` / `Basic`、URL 内嵌凭据、内网 IPv4、≥32 字符的 base64/hex 随机串，并移除除 `\n` / `\t` 外的控制字符。脱敏不是安全边界。
+- **查询**：`audit_list` 按 `seq` 倒序，`limit` 1–200（默认 50），`cursor` 是不透明的 `base64("seq:N")`，非法 cursor / limit 返回 `invalidArgument` 并带 `field`；`audit_get` 不存在返回 `notFound`。
+- **前端**：`real.ts` 交付上述 3 个命令与 `auditAppended` 事件；新增「审计」页（替换原占位页）：类型筛选、分页、详情面板、`校验哈希链` 按钮。命令以 `<pre>` 纯文本渲染，不解析 HTML；断链只显示红色警告，记录仍只读可见，没有“重建”按钮。
+- **记录点**：`session_connect` 成功写 `connection/connected`，`session_close`（仅当确实关闭了会话）写 `connection/disconnected`。审计写入失败只记录 warn，绝不因为审计故障而中断手工 SSH 会话（§10.3 的失败关闭只针对 AI 执行与审批，待 P2b 实现）。
+
+验证：`cargo test --lib` 100 项（新增 29 项：链、篡改、截断、锚点缺失、密钥缺失、脱敏、分页、游标、密文）、`pnpm test` 114 项、`pnpm typecheck`、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过，`export_bindings` 无 diff。真实桌面验收（`VITE_BACKEND_MODE=real`）：连接 → 断开写入 4 条 `connection` 记录；审计页显示 `连接 · 已连接 / 已断开`、哈希前缀与详情；「校验哈希链」返回「哈希链完整 / 已校验 4 条 / 链路、命令密文与锚点一致」；钥匙串可用，无 `审计密钥不可用` 提示。
+
+未完成：`proposal` / `approval` / `execution` / `policy` 记录（P2b）、`auditKeyUnavailable` 对 AI 执行与审批的失败关闭（P2b/P3）、崩溃遗留 `started` 无结束的启动标记、审计导出、`settings_get.auditKeyStatus` 仍为 stub。
+
+### 14.11 P2b 会话状态与重连（2026-11-28）
+
+`session_reconnect` 与 `session-status` 事件交付，会话状态不再恒为 `connected`。
+
+- **断线检测**：连接成功后为每个会话启动观察任务，每秒检查 russh `Handle::is_closed()`（传输任务是否已退出），而不是只依赖 PTY。检测到断开时：会话状态置 `disconnected`（条目保留以便重连）、PTY 以 `connectionLost` 关闭、发出 `session-status`（reason `network`）、写一条 `connection/disconnected`（actor `system`）。
+- **事件**：`session-status` 在连接成功（`connected`）、关闭（`closed`, reason `user`）、重连开始（`reconnecting`）与传输断开（`disconnected`）时发出，载荷是完整状态。`sessions_list` 现在返回真实状态而不是一律 `connected`。
+- **重连语义**（契约 §6.3 / §7）：`session_reconnect` 先发出 `reconnecting`、以 `replaced` 关闭旧 PTY、移除旧会话，然后重新探测主机密钥：
+  - 未信任的主机 → `reconnectFailed`（必须走挑战流程建立信任）；
+  - 指纹与已存记录不同 → `hostKeyChanged`，不弹信任框、不建立会话；
+  - 指纹一致 → 用钉死指纹重新认证，成功则创建**新** `sessionId`；
+  - 旧会话仍处于连接态时才写一条 `connection/disconnected`（已被观察任务记录过的不重复写）。
+  `session_reconnect` 不接受挑战、不返回 `rejected`：它只有成功或错误。
+- **主机状态**：`hostInUse` 与 `HostSummary.connection` 只看 `connected`；僵尸会话不再阻止删除主机。删除主机会同时清理该主机的会话条目。
+- **前端**：`real.ts` 交付 `sessionReconnect` 与 `sessionStatus`。`WorkspacePanel` 收到 `disconnected` 时进入断线态并提供「手动重连」；`replaced` 的终端关闭不再当作错误；重连成功后重置终端状态。
+
+验证：真实桌面验收（本地测试 SSH 服务，宿主密钥落盘以便重启保持指纹）：
+1) 连接并信任 → 杀掉服务进程 → 约 1 秒内工作区显示「会话已断开…」与「手动重连」；
+2) 用同一密钥重启服务 → 点击「手动重连」→ 无错误、终端恢复、生成新会话；
+3) 审计表核对到 `system/disconnected`（观察任务）与 `human/connected`（新会话），旧会话未重复记录；
+4) 用**不同**密钥重启 → 点击「手动重连」→ 显示「主机密钥已变化，连接被拒绝」，没有信任提示、没有新会话。
+
+未完成：崩溃/失败时的状态事件细分（`failed` 目前只在命令返回错误时由前端呈现）、`attempt` 恒为 0、AI 执行失败与审批结果事件。
+
+### 14.12 设置后端（2026-11-28）
+
+`settings_get` / `settings_update_llm` / `settings_set_api_key` / `settings_clear_api_key` 从 `unavailable` stub 变为真实实现。没有新增 command、event、错误码或字段，`export_bindings` 只带出 `session_reconnect` 的文档注释，签名无漂移。
+
+- **存储**：schema v3 新增 `settings(key, value, updated_at)`，沿用增量迁移（`PRAGMA user_version`）。键为 `llm.provider` / `llm.base_url` / `llm.model`；缺行时返回默认值（Ollama、`http://127.0.0.1:11434`、空模型名）。**不给模型默认值**：替用户宣称一个可能没拉取的模型，等于伪造可用状态。
+- **写入**：`settings_update_llm` 先校验再在一个事务里写三行，校验失败时一行都不落盘（有单测覆盖「非法更新不改动已存值」）。
+- **校验**（§6.6，纯函数 + 单测）：`baseUrl` 仅接受 `http://` / `https://`；非本机地址（非 `localhost` / `127.0.0.1` / `::1` / `0.0.0.0`）必须 HTTPS；拒绝 URL 内嵌用户名或密码、拒绝带 `key` / `token` / `secret` / `password` / `auth` 的查询串、拒绝空白与控制字符、长度上限 2048。模型名必填、≤128 字符、无控制字符。失败返回 `invalidArgument` 且带 `field`（`baseUrl` / `model`）。
+- **API Key**：`settings_set_api_key` 直接写系统钥匙串（service `com.sshai.app`，account `llm-api-key-v1`），长度与空值校验失败返回 `invalidArgument`（`field: apiKey`），钥匙串不可用返回 `credentialStoreUnavailable`；`settings_clear_api_key` 幂等。命令层不记录、不回显、不缓存 key，返回值只有 `apiKeyConfigured`。
+- **审计密钥状态**：`AppSettings.auditKeyStatus` 由 `AppState.audit_keys` 实际是否存在派生（`available` / `unavailable`），不再是固定值。`policyVersion` 取审计模块的 `POLICY_VERSION`。
+- **前端**：`real.ts` 交付 4 个 `settings_*` 命令；设置页在 real 模式可用，加载 / 错误 / 未配置三态齐备。API Key 输入为非受控 `<input type="password">` + ref，提交后无论成败都清空 DOM 值，卸载时再清一次；页面只保留 `apiKeyConfigured`。切换提供方会把 Base URL 重置为该提供方默认值并清空模型，避免把 OpenAI 地址留给 Ollama。
+
+验证：`cargo test --lib` 112 项（新增设置 8 项：URL 规则、模型必填、默认值、trim 持久化、非法更新不落盘、snapshot 字段）、`pnpm test` 18 文件 / 114 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings` 全部通过。真实桌面验收（`VITE_BACKEND_MODE=real`）：
+1) Base URL 填 `http://remote.example.test/v1` → 保存被拒，报 `invalidArgument` 且 `field: baseUrl`，未出现「已保存」；
+2) 改为 `https://api.example.test/v1` + 模型 `gpt-4o-mini` → 「模型设置已保存。」，切换页面再回来三项仍在（持久化）；
+3) 提交 dummy API Key → 状态变「已配置」，输入框立即清空；
+4) 「清除已保存密钥」→ 回到「未配置」。
+
+未完成：LLM 实际调用与连通性测试（P3）、`persist` 型主机凭据（钥匙串）仍返回 `credentialStoreUnavailable`、设置页不显示 `policyVersion` 与 `auditKeyStatus` 的只读状态（后端已提供，前端未渲染）。
+
+### 14.13 P3 AI 流式对话（2026-11-29）
+
+`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 从 `unavailable` stub 变为真实实现。本次**只交付文本对话**：没有工具调用、命令提议、审批或执行，因此 `approval_decide` 仍失败关闭，`REAL_CONTRACT_READY` 仍为 `false`。没有新增 command、event、错误码或字段，`export_bindings` 无漂移。
+
+- **传输**：新增 `reqwest`（默认 rustls + 平台信任库）与 `futures-util`。Ollama 走 `POST {base}/api/chat` 的 NDJSON，OpenAI 兼容走 `POST {base}/chat/completions` 的 SSE `data:` 帧。两者共用同一个把增量交给回调的流解析器。
+- **边界**：不跟随重定向（30x 视为不可用），避免把 `Authorization` 交给另一台主机；连接超时 15 秒、两次读取之间 120 秒；错误体最多读 8 KiB 且只用于分类，原文不进入错误、日志或 UI。
+- **错误映射**：401/403 → `providerAuthFailed`；429 → `providerRateLimited`（`Retry-After` 秒转 `retryAfterMs`）；上下文超限 → `contextTooLarge`；其余 4xx 与模型缺失 → `modelRefused`；网络/5xx/畸形帧 → `providerUnavailable`；通道不可写 → 取消该 run。
+- **运行循环**（`src-tauri/src/ai/`）：每个会话一个内存对话，最多 200 条消息；同一会话同时只允许一个 run，重复发送返回 `runBusy`。用户消息最多 16 KiB；上下文取最近 40 条、总计不超过 48 KiB。`seq` 从 1 连续递增，`runStarted` 首条、`runFinished` 恰好一条且之后无事件。
+- **合并与脱敏**：增量按 30 ms 或 2 KiB 合并；每个增量与最终 `assistantMessage` 都先经 `audit::redact` 再发送。模型回复超过 512 KiB 时停止读取并以 `providerUnavailable` 结束。
+- **取消**：`ai_cancel_run` 只用协作式取消（`Notify`），run 任务停止读取、丢弃未合并的增量、发出 `runFinished(cancelled)`；被取消的运行不写入 assistant 消息。运行结束后再取消返回 `runNotFound`。
+- **生命周期**：`session_close`、`session_reconnect`（退役旧会话）、`hosts_delete` 都会删除该会话的对话并取消活动 run；断线后 `ai_conversation_get` 仍可读历史，`ai_send_message` 返回 `notConnected`。
+- **系统提示**：由 Rust 固定生成，只含 `username@host:port`，明确告知模型「工具调用与命令执行尚未接入、不能读终端输出、不能声称已执行」，不接受前端传入的说明文本。
+- **前端**：`real.ts` 交付 3 个命令与 `channels.ai`；工作区面板新增 `assistantMessage` 全文校正、流式期间的「停止」按钮、取消提示，以及 real 模式的输入提示。`REAL_CONTRACT_READY` 不变。
+
+验证：`cargo test --lib` 131 项（新增 19 项：SSE/NDJSON 解析、401/429/上下文错误分类、sink 取消、完整 run 事件序列与消息落库、协作取消、鉴权失败 run）、`pnpm test` 18 文件 / 114 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过，`export_bindings` 无 diff。`ai::tests` 用真实 HTTP 服务与真实 `tauri::ipc::Channel` 跑通端到端事件序列。
+
+未完成：工具调用与命令提议（需要 P2b 策略/审批）、原生确认、跨会话历史、模型连通性自检按钮、`ai_conversation_get` 的前端恢复（面板仍只靠事件累积，刷新后需重新拉取，尚未接入）。
 
 
 

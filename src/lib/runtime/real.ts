@@ -1,4 +1,4 @@
-import { isTauri } from "@tauri-apps/api/core";
+import { Channel, isTauri } from "@tauri-apps/api/core";
 
 import { commands as bindings, events as bindingEvents } from "../../bindings";
 import type { AiEvent } from "../../bindings";
@@ -10,8 +10,9 @@ import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } fr
  * Commands whose Rust implementation actually exists.
  *
  * Real mode is opened **per capability**, not globally. P1b delivered the host
- * layer; sessions, terminal, AI, approval, audit and settings are still
- * fail-closed stubs. Calling an unimplemented command must keep returning
+ * layer, P1c the SSH session layer, P1d the PTY layer, P2 the audit ledger and
+ * settings, and P3 the AI text-stream layer; approvals and tool execution are
+ * still fail-closed. Calling an unimplemented command must keep returning
  * `unavailable` instead of implying the whole contract is live.
  *
  * Keep this list in sync with `contract.md` §14.
@@ -25,13 +26,53 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "hostsCredentialsSet",
   "hostsCredentialsStatus",
   "hostsCredentialsClear",
+  // P1c: SSH transport, host-key challenge, session lifecycle.
+  "sessionsList",
+  "sessionConnect",
+  "sessionResolveHostKey",
+  "sessionClose",
+  // P2b: reconnect retires the old session and opens a new one.
+  "sessionReconnect",
+  // P1d: PTY attach, input, resize, flow-control ack, detach.
+  "terminalAttach",
+  "terminalWrite",
+  "terminalResize",
+  "terminalAck",
+  "terminalDetach",
+  // P2: append-only audit ledger, hash-chain verification.
+  "auditList",
+  "auditGet",
+  "auditVerify",
+  // Settings: non-secret LLM config in SQLite, API key in the OS keychain.
+  "settingsGet",
+  "settingsUpdateLlm",
+  "settingsSetApiKey",
+  "settingsClearApiKey",
+  // P3: text-only AI runs. Tool calls, proposals and approvals are not
+  // implemented, so `approvalDecide` stays fail-closed.
+  "aiConversationGet",
+  "aiSendMessage",
+  "aiCancelRun",
+]);
+
+/**
+ * Events the backend actually emits.
+ *
+ * `audit-appended` and `session-status` are delivered; AI channel events are
+ * part of the AI channel itself, not this event surface.
+ */
+const DELIVERED_EVENTS = new Set<keyof BackendEvents>([
+  "terminalClosed",
+  "auditAppended",
+  "sessionStatus",
 ]);
 
 /**
  * Whether the real backend covers a whole user flow.
  *
- * False because connecting also needs `session_*` and `terminal_*` (P1c/P1d).
- * Host metadata commands are individually available; see `isCommandDelivered`.
+ * False because approvals, the native confirmation dialog and AI tool
+ * execution/proposals are still missing (P2). AI chat, terminal, audit, hosts
+ * and settings are not enough on their own.
  */
 export const REAL_CONTRACT_READY: boolean = false;
 
@@ -40,16 +81,78 @@ export function isCommandDelivered(name: keyof BackendCommands): boolean {
   return DELIVERED_COMMANDS.has(name);
 }
 
+/** Same question for events; the panel must not subscribe to a dead feed. */
+export function isEventDelivered(name: keyof BackendEvents): boolean {
+  return DELIVERED_EVENTS.has(name);
+}
+
+/**
+ * Marks a local channel handle so the command wrapper can hand the underlying
+ * Tauri channel to the generated binding instead of the wrapper object.
+ */
+const RAW_CHANNEL = Symbol("sshai.raw-channel");
+
+type RawCarrier = { [RAW_CHANNEL]: Channel<unknown> };
+
+/**
+ * Creates a runtime channel around one Tauri channel.
+ *
+ * The wrapper is what components hold; only the runtime may see the raw Tauri
+ * channel, and `dispose` drops the local handler so late frames are ignored.
+ */
+function createChannel<T>(handler: (payload: T) => void): RuntimeChannel<T> {
+  const channel = new Channel<T>();
+  channel.onmessage = (payload) => handler(payload);
+  let closed = false;
+  const handle = {
+    get closed() {
+      return closed;
+    },
+    dispose() {
+      if (closed) return;
+      closed = true;
+      channel.onmessage = () => {};
+    },
+    [RAW_CHANNEL]: channel,
+  };
+  return handle as RuntimeChannel<T>;
+}
+
+/**
+ * Creates the `Channel<ArrayBuffer>` the PTY output flows through.
+ *
+ * Disposing stops local delivery, but a Tauri channel has no public close: the
+ * backend notices a dead webview channel on its own (send failure or the 30 s
+ * ack timeout) and emits `terminal-closed`.
+ */
+function createTerminalChannel(
+  handler: (payload: ArrayBuffer) => void,
+): RuntimeChannel<ArrayBuffer> {
+  return createChannel(handler);
+}
+
+function unwrapChannel(value: unknown): unknown {
+  if (typeof value === "object" && value !== null && RAW_CHANNEL in value) {
+    return (value as RawCarrier)[RAW_CHANNEL];
+  }
+  return value;
+}
+
 export function createRealClient(): BackendClient {
   const stops = new Set<() => void>();
   let disposed = false;
 
+  const requireShell = () => {
+    if (disposed || !isTauri()) throw commandError("unavailable", true);
+  };
+
   /**
-   * Host commands are live; everything else stays unavailable until its phase
-   * lands. `isTauri()` is required because the bindings throw outside the shell.
+   * Host, session and terminal commands are live; everything else stays
+   * unavailable until its phase lands. `isTauri()` is required because the
+   * bindings throw outside the shell.
    */
   const requireDelivered = (name: string) => {
-    if (disposed || !isTauri()) throw commandError("unavailable", true);
+    requireShell();
     if (!DELIVERED_COMMANDS.has(name as keyof BackendCommands)) {
       throw commandError("unavailable", true);
     }
@@ -60,7 +163,7 @@ export function createRealClient(): BackendClient {
     (...args: unknown[]) => {
       try {
         requireDelivered(name);
-        return Reflect.apply(handler as (...a: unknown[]) => unknown, undefined, args);
+        return Reflect.apply(handler as (...a: unknown[]) => unknown, undefined, args.map(unwrapChannel));
       } catch (error) {
         return Promise.reject(error);
       }
@@ -69,9 +172,10 @@ export function createRealClient(): BackendClient {
 
   const events = Object.fromEntries(Object.entries(bindingEvents).map(([name, binding]) => [name, {
     listen: async (handler: (payload: unknown) => void) => {
-      // Event producers (session status, terminal closed, audit appended) are not
-      // delivered yet, so a real subscription would wait forever. Fail closed.
-      requireDelivered("events");
+      requireShell();
+      if (!DELIVERED_EVENTS.has(name as keyof BackendEvents)) {
+        throw commandError("unavailable", true);
+      }
       const unlisten = await listenForPayload(binding.listen, handler, () => disposed);
       let active = true;
       const stop = () => {
@@ -91,14 +195,11 @@ export function createRealClient(): BackendClient {
     commands,
     events,
     channels: {
-      // PTY is P1d and LLM streaming is P3. Handing back a channel now would give
-      // the caller a live-looking stream that never produces data.
-      terminal(): RuntimeChannel<ArrayBuffer> {
-        throw commandError("unavailable", true);
-      },
-      ai(): RuntimeChannel<AiEvent> {
-        throw commandError("unavailable", true);
-      },
+      terminal: (handler: (payload: ArrayBuffer) => void) => createTerminalChannel(handler),
+      // P3 delivers text streaming. Tool calls and proposals are not produced
+      // yet, so a run only carries `runStarted` / `assistantDelta` /
+      // `assistantMessage` / `runFinished`.
+      ai: (handler: (payload: AiEvent) => void) => createChannel<AiEvent>(handler),
     },
     dispose() {
       if (disposed) return;

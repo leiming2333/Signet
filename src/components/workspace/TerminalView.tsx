@@ -66,27 +66,37 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
     let acked = 0;
     let ackScheduled = false;
 
-    const channel = client.channels.terminal((payload: ArrayBuffer) => {
-      if (disposed) return;
-      term.write(new Uint8Array(payload), () => {
+    // Creating the channel can fail when the runtime has no PTY capability.
+    // A thrown error would unmount the whole app, so it is contained here and
+    // reported through `onError`; the pane stays visible and explainable.
+    let channel: ReturnType<BackendClient["channels"]["terminal"]>;
+    try {
+      channel = client.channels.terminal((payload: ArrayBuffer) => {
         if (disposed) return;
-        // Ack only after xterm has rendered this chunk.
-        consumed += payload.byteLength;
-        if (!ackScheduled) {
-          ackScheduled = true;
-          queueMicrotask(() => {
-            ackScheduled = false;
-            if (disposed || consumed <= acked) return;
-            const target = consumed;
-            acked = target;
-            void client.commands.terminalAck(sessionId, target).catch(() => {
-              // An ack failure is not fatal: the backend closes the attachment on
-              // timeout and emits terminal-closed, which is handled below.
+        term.write(new Uint8Array(payload), () => {
+          if (disposed) return;
+          // Ack only after xterm has rendered this chunk.
+          consumed += payload.byteLength;
+          if (!ackScheduled) {
+            ackScheduled = true;
+            queueMicrotask(() => {
+              ackScheduled = false;
+              if (disposed || consumed <= acked) return;
+              const target = consumed;
+              acked = target;
+              void client.commands.terminalAck(sessionId, target).catch(() => {
+                // An ack failure is not fatal: the backend closes the attachment
+                // on timeout and emits terminal-closed, handled by the panel.
+              });
             });
-          });
-        }
+          }
+        });
       });
-    });
+    } catch (error) {
+      callbacks.current.onError(error);
+      term.dispose();
+      return;
+    }
 
     const attach = async () => {
       try {

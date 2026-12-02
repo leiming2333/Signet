@@ -192,6 +192,12 @@
   overflow: auto;
 }
 
+/* Errors raised inside the connected workspace (failed PTY attach, rejected
+   write) sit above the panes instead of replacing them. */
+.workspace-alert {
+  margin: 16px 24px 0;
+}
+
 /* The connected workspace manages its own panes and needs the full area: no page
    padding, no scrolling at this level. Scoped to the modifier so the host page
    and placeholders keep their centered, padded layout. */
@@ -507,6 +513,218 @@
   background: #121824;
   border: 1px solid var(--border);
   border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+/* --- audit log ----------------------------------------------------------- */
+
+.audit-page {
+  max-width: 980px;
+  margin: 0 auto;
+}
+
+.audit-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.audit-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.audit-filter select {
+  padding: 6px 10px;
+  color: var(--text);
+  background: #0e131c;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12px;
+}
+
+.audit-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.audit-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  width: 100%;
+  padding: 12px 16px;
+  color: inherit;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.audit-row:hover,
+.audit-row[aria-current="true"] {
+  border-color: var(--accent);
+}
+
+.audit-seq {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.audit-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.audit-row-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.audit-meta {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.audit-command-preview {
+  overflow: hidden;
+  color: #a7b6c9;
+  font-family: var(--mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-hash {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #5f6c7d;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.audit-verify {
+  margin-bottom: 14px;
+  padding: 14px 18px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.audit-verify h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.audit-verify p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.audit-verify-note {
+  margin-top: 6px !important;
+}
+
+.audit-verify-ok {
+  border-color: #1f6f54;
+  background: #0d1a16;
+}
+
+.audit-verify-bad {
+  border-color: #7f2d2d;
+  background: #1b0f10;
+}
+
+.audit-empty h2 {
+  margin-top: 0;
+}
+
+.audit-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.audit-detail {
+  margin-top: 18px;
+}
+
+.audit-detail header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.audit-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 18px;
+  margin: 16px 0;
+}
+
+.audit-facts dt {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.audit-facts dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.audit-command h3,
+.audit-chain h3 {
+  margin: 18px 0 8px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.audit-command pre {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  color: #d7e0ea;
+  background: #0a0d13;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.audit-mono-line {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+  color: #8b98a9;
   font-family: var(--mono);
   font-size: 10px;
 }

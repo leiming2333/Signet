@@ -11,8 +11,10 @@ use std::path::Path;
 use rusqlite::Connection;
 
 pub mod hosts;
+pub mod known_hosts;
+pub mod settings;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Storage-layer failure.
 ///
@@ -159,6 +161,71 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
             );
 
             PRAGMA user_version = 1;
+            "#,
+        )?;
+    }
+    if version < 2 {
+        // Audit log (contract.md §10.2). Append-only is enforced by triggers, not
+        // by convention: a stray UPDATE/DELETE aborts at the SQLite level.
+        connection.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS audit_entries (
+                entry_id TEXT PRIMARY KEY NOT NULL,
+                seq INTEGER NOT NULL UNIQUE,
+                at TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                session_id TEXT,
+                host_id TEXT,
+                conversation_id TEXT,
+                proposal_id TEXT,
+                command_redacted TEXT,
+                command_ciphertext BLOB,
+                command_nonce BLOB,
+                command_sha256 TEXT,
+                command_ciphertext_sha256 TEXT,
+                risk_level TEXT,
+                capabilities TEXT NOT NULL,
+                policy_version TEXT NOT NULL,
+                decision TEXT,
+                effective_scope TEXT,
+                confirmed_by TEXT,
+                exit_code INTEGER,
+                duration_ms INTEGER,
+                outcome TEXT NOT NULL,
+                hash_version INTEGER NOT NULL,
+                prev_hash TEXT NOT NULL,
+                hash TEXT NOT NULL
+            );
+
+            CREATE TRIGGER IF NOT EXISTS audit_entries_no_update
+                BEFORE UPDATE ON audit_entries
+            BEGIN
+                SELECT RAISE(ABORT, 'audit log is append-only');
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS audit_entries_no_delete
+                BEFORE DELETE ON audit_entries
+            BEGIN
+                SELECT RAISE(ABORT, 'audit log is append-only');
+            END;
+
+            PRAGMA user_version = 2;
+            "#,
+        )?;
+    }
+    if version < 3 {
+        // LLM settings (contract.md §5.5). Non-secret only; the API key is in the
+        // OS keychain.
+        connection.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            PRAGMA user_version = 3;
             "#,
         )?;
     }

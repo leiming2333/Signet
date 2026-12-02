@@ -1,0 +1,381 @@
+import { useCallback, useEffect, useState } from "react";
+
+import type { AuditEntry, AuditKind, AuditQuery, AuditVerification } from "../../bindings";
+import { toErrorView, type ErrorView } from "../../lib/errors";
+import { useRuntimeStore } from "../../stores/runtime";
+
+const KIND_LABEL: Record<AuditKind, string> = {
+  proposal: "提议",
+  approval: "审批",
+  execution: "执行",
+  toolCall: "工具",
+  connection: "连接",
+  policy: "策略",
+};
+
+const OUTCOME_LABEL: Record<AuditEntry["outcome"], string> = {
+  proposed: "已提议",
+  approved: "已批准",
+  denied: "已拒绝",
+  expired: "已过期",
+  started: "开始执行",
+  executed: "已执行",
+  failed: "失败",
+  blocked: "已阻断",
+  cancelled: "已取消",
+  connected: "已连接",
+  disconnected: "已断开",
+  evaluated: "已评估",
+};
+
+const ACTOR_LABEL: Record<AuditEntry["actor"], string> = {
+  human: "人工",
+  agent: "AI",
+  system: "系统",
+};
+
+const DECISION_LABEL: Record<NonNullable<AuditEntry["decision"]>, string> = {
+  allowOnce: "仅本次",
+  allowConversationScope: "本对话同类",
+  deny: "拒绝",
+};
+
+const PAGE_SIZE = 50;
+
+/**
+ * Read-only audit view.
+ *
+ * Trust rules this page enforces:
+ * - `command` is already redacted by the backend; it is rendered as text, never
+ *   as markup;
+ * - chain verification is a backend result, shown verbatim; the page offers no
+ *   "rebuild chain" or edit affordance (contract §10.4);
+ * - a broken chain is displayed as a warning while the records stay readable.
+ */
+export default function AuditPage() {
+  const runtimeStatus = useRuntimeStore((state) => state.status);
+  const runtime = useRuntimeStore((state) => state.runtime);
+  const runtimeError = useRuntimeStore((state) => state.error);
+  const initialize = useRuntimeStore((state) => state.initialize);
+
+  const [entries, setEntries] = useState<AuditEntry[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [kind, setKind] = useState<AuditKind | "">("");
+  const [loading, setLoading] = useState<"initial" | "more" | null>("initial");
+  const [error, setError] = useState<ErrorView | null>(null);
+  const [verification, setVerification] = useState<AuditVerification | null>(null);
+  const [verifying, setVerifying] = useState(false);
+  const [selected, setSelected] = useState<AuditEntry | null>(null);
+
+  const client = runtime?.client ?? null;
+
+  const queryFor = useCallback(
+    (cursor: string | null): AuditQuery => {
+      const query: AuditQuery = { limit: PAGE_SIZE };
+      if (kind) query.kind = kind;
+      if (cursor) query.cursor = cursor;
+      return query;
+    },
+    [kind],
+  );
+
+  const loadFirst = useCallback(async () => {
+    if (!client) return;
+    setLoading("initial");
+    setError(null);
+    try {
+      const page = await client.commands.auditList(queryFor(null));
+      setEntries(page.entries);
+      setNextCursor(page.nextCursor);
+    } catch (reason) {
+      setError(toErrorView(reason));
+      setEntries([]);
+      setNextCursor(null);
+    } finally {
+      setLoading(null);
+    }
+  }, [client, queryFor]);
+
+  const loadMore = useCallback(async () => {
+    if (!client || !nextCursor) return;
+    setLoading("more");
+    setError(null);
+    try {
+      const page = await client.commands.auditList(queryFor(nextCursor));
+      setEntries((current) => [...current, ...page.entries]);
+      setNextCursor(page.nextCursor);
+    } catch (reason) {
+      setError(toErrorView(reason));
+    } finally {
+      setLoading(null);
+    }
+  }, [client, nextCursor, queryFor]);
+
+  const verifyChain = useCallback(async () => {
+    if (!client) return;
+    setVerifying(true);
+    setError(null);
+    try {
+      setVerification(await client.commands.auditVerify());
+    } catch (reason) {
+      setError(toErrorView(reason));
+      setVerification(null);
+    } finally {
+      setVerifying(false);
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (!runtime) void initialize();
+  }, [runtime, initialize]);
+
+  useEffect(() => {
+    if (client) void loadFirst();
+  }, [client, loadFirst]);
+
+  // New rows only carry ids, so the list is re-read instead of patched locally.
+  useEffect(() => {
+    if (!client) return;
+    let active = true;
+    let stop: (() => void) | null = null;
+    void client.events.auditAppended
+      .listen(() => {
+        if (active) void loadFirst();
+      })
+      .then((unlisten) => {
+        if (active) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => {
+        // A runtime without the event feed still refreshes on demand.
+      });
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, [client, loadFirst]);
+
+  if (runtimeStatus === "error" && runtimeError) {
+    return (
+      <section className="audit-page">
+        <section className="panel error-panel" role="alert">
+          <p className="panel-eyebrow">运行时不可用</p>
+          <h2>{runtimeError.title}</h2>
+          <p>{runtimeError.recovery}</p>
+        </section>
+      </section>
+    );
+  }
+
+  return (
+    <section className="audit-page">
+      <header className="page-header">
+        <div>
+          <p className="page-eyebrow">Phase 2 · 审计</p>
+          <h1>审计日志</h1>
+          <p className="page-description">
+            只追加、不可编辑。命令只显示脱敏文本，原始命令以 AES-256-GCM 密文保存；
+            哈希链校验由后端完成，这里只展示结果。
+          </p>
+        </div>
+        <button
+          type="button"
+          className="primary-button page-action"
+          disabled={verifying || loading !== null || !client}
+          onClick={() => void verifyChain()}
+        >
+          {verifying ? "校验中…" : "校验哈希链"}
+        </button>
+      </header>
+
+      {verification && (
+        <section
+          className={`audit-verify ${verification.valid ? "audit-verify-ok" : "audit-verify-bad"}`}
+          role="status"
+        >
+          <h2>{verification.valid ? "哈希链完整" : "哈希链校验未通过"}</h2>
+          <p>
+            已校验 {verification.checkedEntries} 条
+            {verification.firstBrokenSeq !== null && ` · 首个断链序号 ${verification.firstBrokenSeq}`}
+            {!verification.keyAvailable && " · 审计密钥不可用，无法验证 HMAC"}
+          </p>
+          <p className="audit-verify-note">
+            {verification.valid
+              ? "链路、命令密文与锚点一致。"
+              : "记录仍只读可见，但不要据此认为审计完整；不会提供重建哈希链的功能。"}
+          </p>
+        </section>
+      )}
+
+      {error && (
+        <section className="panel error-panel" role="alert">
+          <p className="panel-eyebrow">审计读取失败</p>
+          <h2>{error.title}</h2>
+          <p>{error.recovery}</p>
+          <p className="panel-error-code">错误码：{error.code}</p>
+          <button type="button" className="ghost-button small" onClick={() => void loadFirst()}>
+            重新读取
+          </button>
+        </section>
+      )}
+
+      <div className="audit-toolbar">
+        <label className="audit-filter">
+          <span>类型</span>
+          <select
+            value={kind}
+            onChange={(event) => setKind(event.target.value as AuditKind | "")}
+            disabled={loading !== null}
+          >
+            <option value="">全部</option>
+            {(Object.keys(KIND_LABEL) as AuditKind[]).map((value) => (
+              <option key={value} value={value}>
+                {KIND_LABEL[value]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="ghost-button small"
+          disabled={loading !== null || !client}
+          onClick={() => void loadFirst()}
+        >
+          刷新
+        </button>
+        <span className="audit-count">{loading === "initial" ? "读取中…" : `${entries.length} 条`}</span>
+      </div>
+
+      {/*
+        A failed read must not fall through to the empty state: "no records" and
+        "the store is unavailable" are different claims.
+      */}
+      {error ? null : loading === "initial" && entries.length === 0 ? (
+        <section className="panel loading-panel" aria-busy="true" aria-live="polite">
+          <span className="panel-spinner" aria-hidden="true" />
+          <div>
+            <h2>加载中</h2>
+            <p>正在读取审计记录。</p>
+          </div>
+        </section>
+      ) : entries.length === 0 ? (
+        <section className="panel audit-empty">
+          <h2>暂无审计记录</h2>
+          <p>
+            建立一次 SSH 会话就会写入一条 `connection` 记录。AI 提议、审批和执行记录会在
+            P2/P3 接入后出现。
+          </p>
+        </section>
+      ) : (
+        <ul className="audit-list">
+          {entries.map((entry) => (
+            <li key={entry.entryId}>
+              <button
+                type="button"
+                className="audit-row"
+                aria-current={selected?.entryId === entry.entryId ? "true" : undefined}
+                onClick={() => setSelected(entry)}
+              >
+                <span className="audit-seq">#{entry.seq}</span>
+                <span className="audit-row-main">
+                  <span className="audit-row-title">
+                    {KIND_LABEL[entry.kind]} · {OUTCOME_LABEL[entry.outcome]}
+                  </span>
+                  <span className="audit-meta">
+                    {new Date(entry.at).toLocaleString()} · {ACTOR_LABEL[entry.actor]}
+                    {entry.hostId && ` · 主机 ${entry.hostId.slice(0, 8)}…`}
+                  </span>
+                  {entry.command && <span className="audit-command-preview">{entry.command}</span>}
+                </span>
+                <span className="audit-hash">{entry.hash.slice(0, 12)}…</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {nextCursor && (
+        <div className="audit-more">
+          <button
+            type="button"
+            className="ghost-button small"
+            disabled={loading !== null}
+            onClick={() => void loadMore()}
+          >
+            {loading === "more" ? "加载中…" : "加载更多"}
+          </button>
+        </div>
+      )}
+
+      {selected && (
+        <aside className="panel audit-detail" aria-label="审计记录详情">
+          <header>
+            <div>
+              <p className="panel-eyebrow">审计记录 #{selected.seq}</p>
+              <h2>
+                {KIND_LABEL[selected.kind]} · {OUTCOME_LABEL[selected.outcome]}
+              </h2>
+            </div>
+            <button type="button" className="ghost-button small" onClick={() => setSelected(null)}>
+              关闭
+            </button>
+          </header>
+
+          <dl className="audit-facts">
+            <div>
+              <dt>时间</dt>
+              <dd className="mono">{selected.at}</dd>
+            </div>
+            <div>
+              <dt>操作者</dt>
+              <dd>{ACTOR_LABEL[selected.actor]}</dd>
+            </div>
+            <div>
+              <dt>主机</dt>
+              <dd className="mono">{selected.hostId ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>会话</dt>
+              <dd className="mono">{selected.sessionId ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>提议</dt>
+              <dd className="mono">{selected.proposalId ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>风险</dt>
+              <dd>{selected.riskLevel ?? "—"}</dd>
+            </div>
+            <div>
+              <dt>决策</dt>
+              <dd>{selected.decision ? DECISION_LABEL[selected.decision] : "—"}</dd>
+            </div>
+            <div>
+              <dt>确认方式</dt>
+              <dd>{selected.confirmedBy ?? "—"}</dd>
+            </div>
+          </dl>
+
+          <section className="audit-command">
+            <h3>脱敏命令</h3>
+            {selected.command ? (
+              <pre>{selected.command}</pre>
+            ) : (
+              <p>该记录没有命令内容。</p>
+            )}
+            {selected.commandHash && (
+              <p className="audit-mono-line">命令哈希 {selected.commandHash}</p>
+            )}
+          </section>
+
+          <section className="audit-chain">
+            <h3>哈希链</h3>
+            <p className="audit-mono-line">版本 {selected.hashVersion}</p>
+            <p className="audit-mono-line">上一条 {selected.prevHash}</p>
+            <p className="audit-mono-line">本条 {selected.hash}</p>
+          </section>
+        </aside>
+      )}
+    </section>
+  );
+}

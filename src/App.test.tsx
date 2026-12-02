@@ -20,7 +20,7 @@ describe("application shell", () => {
     vi.unstubAllEnvs();
   });
 
-  it("initializes mock runtime, shows hosts, and keeps unimplemented views explicit", async () => {
+  it("initializes mock runtime and shows hosts plus the audit log", async () => {
     const user = userEvent.setup();
     const storage = vi.spyOn(Storage.prototype, "setItem");
     render(<App />);
@@ -36,10 +36,10 @@ describe("application shell", () => {
     expect(screen.getByRole("heading", { name: "主机" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /^审计/ }));
-    expect(screen.getByRole("heading", { name: "审计" })).toBeInTheDocument();
-    expect(screen.getByText("本阶段未实现")).toBeInTheDocument();
-    expect(screen.getByText("audit_list")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "审计日志" })).toBeInTheDocument();
+    expect(await screen.findByText("暂无审计记录")).toBeInTheDocument();
     expect(screen.queryByRole("article", { name: "主机 演示服务器" })).not.toBeInTheDocument();
+    expect(storage).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: /^主机/ }));
     await screen.findByRole("article", { name: "主机 演示服务器" });

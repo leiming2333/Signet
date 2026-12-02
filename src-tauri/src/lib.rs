@@ -9,13 +9,17 @@
 //! names, event names and error codes. `src/bindings.ts` is generated from this
 //! crate by tauri-specta and must never be edited by hand.
 
+mod ai;
+mod audit;
 mod commands;
 mod credentials;
 mod error;
+mod settings;
+mod ssh;
 mod storage;
 mod types;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 use tauri::Manager;
@@ -23,6 +27,7 @@ use tauri_specta::{collect_commands, collect_events, Builder};
 use tracing_subscriber::EnvFilter;
 
 use crate::credentials::CredentialStore;
+use crate::ssh::SessionRegistry;
 use crate::types::audit::AuditAppendedEvent;
 use crate::types::sessions::SessionStatusEvent;
 use crate::types::terminal::TerminalClosedEvent;
@@ -36,8 +41,21 @@ use crate::types::terminal::TerminalClosedEvent;
 /// `credentials` holds one-shot secrets in memory only. It is a separate lock so
 /// a slow host query cannot block a credential clear.
 pub struct AppState {
+    /// Handle used to emit contract events (for example `terminal-closed`) from
+    /// background tasks that do not receive a Tauri `Command` context.
+    pub app: tauri::AppHandle,
     pub database: Mutex<Connection>,
     pub credentials: Mutex<CredentialStore>,
+    /// Live SSH sessions, pending host-key challenges and PTY attachments.
+    pub sessions: Mutex<SessionRegistry>,
+    /// In-memory AI conversations, one per session. Shared with background run
+    /// tasks, which outlive the command that started them.
+    pub ai: Arc<ai::AiService>,
+    /// Derived audit keys. `None` when the OS keychain is unusable; audit writes
+    /// are then disabled instead of fabricating an ephemeral key.
+    pub audit_keys: Option<audit::AuditKeys>,
+    /// Directory holding the `audit.head` anchor file.
+    pub audit_dir: std::path::PathBuf,
 }
 
 impl AppState {
@@ -57,9 +75,29 @@ impl AppState {
         let connection = storage::open_database(&path)
             .map_err(|error| format!("cannot open application database: {error}"))?;
 
+        // The audit master key lives in the OS keychain. Without it the app keeps
+        // working for manual terminals, but nothing may claim audit integrity.
+        let audit_keys = match audit::keys::load(&audit::KeyringKeyProvider) {
+            Ok(keys) => {
+                if let Err(error) = audit::store::reconcile_head(&connection, &keys, &directory) {
+                    tracing::warn!(?error, "could not reconcile the audit head anchor");
+                }
+                Some(keys)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "audit master key unavailable; audit writes are disabled");
+                None
+            }
+        };
+
         Ok(Self {
+            app: app.clone(),
             database: Mutex::new(connection),
             credentials: Mutex::new(CredentialStore::new()),
+            sessions: Mutex::new(SessionRegistry::new()),
+            ai: Arc::new(ai::AiService::new()),
+            audit_keys,
+            audit_dir: directory,
         })
     }
 }
@@ -152,6 +190,8 @@ pub fn run() {
     // never writes to the source tree.
     #[cfg(debug_assertions)]
     export_bindings().expect("failed to export TypeScript bindings");
+
+    tracing::info!("sshai backend starting");
 
     let builder = specta_builder();
 

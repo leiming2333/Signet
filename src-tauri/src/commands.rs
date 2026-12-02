@@ -13,6 +13,8 @@
 //! - No command may return a secret, a raw terminal chunk, or an internal stack
 //!   trace in an error message.
 
+use std::sync::Arc;
+
 use tauri::ipc::Channel;
 use tauri::State;
 
@@ -23,9 +25,12 @@ use crate::types::ai::{AiEvent, AiRunHandle, ConversationView};
 use crate::types::approval::{ApprovalDecision, ApprovalResult};
 use crate::types::audit::{AuditEntry, AuditPage, AuditQuery, AuditVerification};
 use crate::types::hosts::{
-    AuthKind, CredentialInput, CredentialStatus, HostConnection, HostDetail, HostInput, HostSummary,
+    AuthKind, ConnectionState, CredentialInput, CredentialStatus, HostConnection, HostDetail,
+    HostInput, HostSummary,
 };
-use crate::types::sessions::{HostKeyDecision, SessionConnectResult, SessionInfo, SessionSummary};
+use crate::types::sessions::{
+    HostKeyDecision, SessionConnectResult, SessionInfo, SessionState, SessionSummary,
+};
 use crate::types::settings::{AppSettings, LlmSettingsInput};
 use crate::types::terminal::{RawTerminalChunk, TerminalInfo};
 use crate::AppState;
@@ -93,14 +98,24 @@ fn storage_error(error: StorageError) -> CommandError {
 
 /// Builds the IPC view of one host row.
 ///
-/// `credential` comes from the in-memory store and is only ever booleans. The
-/// connection is always `idle` until the session layer exists (P1c), so the UI
-/// is never told a host is connected when no transport exists.
+/// `credential` comes from the in-memory store and is only ever booleans.
+/// `session_id` is set only when a live session exists, so the UI is never told
+/// a host is connected when no transport is held.
 fn host_detail(
     row: host_store::HostRow,
     credentials: &crate::credentials::CredentialStore,
+    session_id: Option<String>,
 ) -> HostDetail {
     let credential = credentials.status(&row.host_id);
+    let connection = match session_id {
+        Some(session_id) => HostConnection {
+            state: ConnectionState::Connected,
+            session_id: Some(session_id),
+            error_code: None,
+            error_message: None,
+        },
+        None => HostConnection::idle(),
+    };
     HostDetail {
         host_id: row.host_id,
         label: row.label,
@@ -113,7 +128,7 @@ fn host_detail(
             persisted: credential.persisted,
         },
         known_host_fingerprint: row.known_host_fingerprint,
-        connection: HostConnection::idle(),
+        connection,
         last_connected_at: row.last_connected_at,
         updated_at: row.updated_at,
         key_path: row.key_path,
@@ -160,12 +175,19 @@ fn credential_lock<'a>(
 #[tauri::command]
 #[specta::specta]
 pub async fn hosts_list(state: State<'_, AppState>) -> Result<Vec<HostSummary>, CommandError> {
+    let live = active_sessions(&state)?;
     let connection = database(&state)?;
     let credentials = credential_lock(&state)?;
     let rows = host_store::list(&connection).map_err(storage_error)?;
     Ok(rows
         .into_iter()
-        .map(|row| host_summary(host_detail(row, &credentials)))
+        .map(|row| {
+            let session_id = live
+                .iter()
+                .find(|(host_id, _)| *host_id == row.host_id)
+                .map(|(_, session_id)| session_id.clone());
+            host_summary(host_detail(row, &credentials, session_id))
+        })
         .collect())
 }
 
@@ -175,12 +197,17 @@ pub async fn hosts_get(
     host_id: String,
     state: State<'_, AppState>,
 ) -> Result<HostDetail, CommandError> {
+    let live = active_sessions(&state)?;
     let connection = database(&state)?;
     let credentials = credential_lock(&state)?;
     let row = host_store::get(&connection, &host_id)
         .map_err(storage_error)?
         .ok_or_else(|| CommandError::not_found("该主机不存在，可能已被删除。"))?;
-    Ok(host_detail(row, &credentials))
+    let session_id = live
+        .into_iter()
+        .find(|(live_host_id, _)| *live_host_id == host_id)
+        .map(|(_, session_id)| session_id);
+    Ok(host_detail(row, &credentials, session_id))
 }
 
 #[tauri::command]
@@ -192,7 +219,7 @@ pub async fn hosts_create(
     let connection = database(&state)?;
     let credentials = credential_lock(&state)?;
     let row = host_store::create(&connection, &input).map_err(storage_error)?;
-    Ok(host_detail(row, &credentials))
+    Ok(host_detail(row, &credentials, None))
 }
 
 #[tauri::command]
@@ -221,20 +248,59 @@ pub async fn hosts_update(
         }
     }
 
-    Ok(host_detail(row, &credentials))
+    Ok(host_detail(row, &credentials, None))
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn hosts_delete(host_id: String, state: State<'_, AppState>) -> Result<(), CommandError> {
-    let connection = database(&state)?;
-    let mut credentials = credential_lock(&state)?;
-
-    let deleted = host_store::delete(&connection, &host_id).map_err(storage_error)?;
-    if !deleted {
-        return Err(CommandError::not_found("该主机不存在，可能已被删除。"));
+    // A host with a live SSH session must not be deleted: the session would keep
+    // a transport open to a target the user believes is gone.
+    {
+        let sessions = session_lock(&state)?;
+        if sessions.in_use(&host_id) {
+            return Err(CommandError::new(
+                ErrorCode::HostInUse,
+                "该主机仍有活动会话，请先断开后再删除。",
+            ));
+        }
     }
-    // Deleting metadata must also drop the in-memory secret for that host.
+
+    let (host, port) = {
+        let connection = database(&state)?;
+        let row = host_store::get(&connection, &host_id)
+            .map_err(storage_error)?
+            .ok_or_else(|| CommandError::not_found("该主机不存在，可能已被删除。"))?;
+        (row.host, row.port)
+    };
+
+    {
+        let connection = database(&state)?;
+        // Removing the host must also forget its trusted key: re-adding it has to
+        // produce a fresh unknown-host challenge instead of silently reusing trust.
+        crate::storage::known_hosts::delete_for_host(&connection, &host, port)
+            .map_err(storage_error)?;
+        let deleted = host_store::delete(&connection, &host_id).map_err(storage_error)?;
+        if !deleted {
+            return Err(CommandError::not_found("该主机不存在，可能已被删除。"));
+        }
+    }
+
+    // Drop any in-flight challenge, stale session entries and the in-memory
+    // secret for this host. A disconnected session has no live transport, so it
+    // must not keep the host undeletable.
+    {
+        let removed = {
+            let mut sessions = session_lock(&state)?;
+            sessions.drop_challenges_for_host(&host_id);
+            sessions.remove_sessions_for_host(&host_id)
+        };
+        // Deleting the host removes its sessions, so their conversations go too.
+        for session_id in removed {
+            state.ai.drop_session(&session_id);
+        }
+    }
+    let mut credentials = credential_lock(&state)?;
     credentials.clear(&host_id);
     Ok(())
 }
@@ -332,17 +398,359 @@ pub async fn hosts_credentials_clear(
 
 // --- Sessions (contract §6.3, delivered in P1c) ----------------------------
 
-#[tauri::command]
-#[specta::specta]
-pub async fn sessions_list() -> Result<Vec<SessionSummary>, CommandError> {
-    Err(CommandError::not_delivered("sessions_list"))
+fn session_lock<'a>(
+    state: &'a State<'_, AppState>,
+) -> Result<std::sync::MutexGuard<'a, crate::ssh::SessionRegistry>, CommandError> {
+    state
+        .sessions
+        .lock()
+        .map_err(|_| CommandError::internal("会话状态当前不可用。"))
+}
+
+/// Maps audit-store failures onto the contract error codes.
+///
+/// Query shape errors are the caller's fault; everything else is "the audit
+/// store is unavailable", never a silently empty page.
+fn audit_error(error: crate::audit::AuditError) -> CommandError {
+    use crate::audit::AuditError;
+    match error {
+        AuditError::InvalidQuery(field) => {
+            CommandError::new(ErrorCode::InvalidArgument, "审计查询参数不合法。").with_field(field)
+        }
+        AuditError::Corrupt(_) | AuditError::Json(_) => {
+            CommandError::internal("审计记录无法解析，哈希链可能已损坏。")
+        }
+        AuditError::Cipher | AuditError::Io(_) | AuditError::Sqlite(_) => {
+            CommandError::new(ErrorCode::AuditUnavailable, "审计存储当前不可用。")
+        }
+    }
+}
+
+/// Appends one audit row through the shared audit path.
+///
+/// Kept as a thin wrapper so command handlers read the same way they did before
+/// the shared module existed.
+fn record_connection(
+    state: &State<'_, AppState>,
+    session_id: &str,
+    host_id: &str,
+    outcome: crate::types::audit::AuditOutcome,
+) {
+    crate::audit::record::connection(
+        state.inner(),
+        session_id,
+        host_id,
+        outcome,
+        crate::types::audit::AuditActor::Human,
+    );
+}
+
+/// `hostId -> sessionId` for every session that is actually connected.
+///
+/// Read before the database lock so the lock order stays sessions → database →
+/// credentials, the same order `hosts_delete` uses.
+fn active_sessions(state: &State<'_, AppState>) -> Result<Vec<(String, String)>, CommandError> {
+    let sessions = session_lock(state)?;
+    Ok(sessions
+        .states()
+        .into_iter()
+        .filter(|(_, session_state)| *session_state == SessionState::Connected)
+        .map(|(info, _)| (info.host_id, info.session_id))
+        .collect())
+}
+
+/// Holds the "one connect attempt per host" slot for its lifetime.
+///
+/// Drop runs on every exit path, so an error, a timeout or an early return can
+/// never leave a host permanently stuck in `sessionBusy`.
+struct ConnectSlot<'a> {
+    state: &'a AppState,
+    host_id: String,
+}
+
+impl<'a> ConnectSlot<'a> {
+    fn claim(state: &'a AppState, host_id: &str) -> Result<Self, CommandError> {
+        let mut sessions = state
+            .sessions
+            .lock()
+            .map_err(|_| CommandError::internal("会话状态当前不可用。"))?;
+        if !sessions.begin_connecting(host_id) {
+            return Err(CommandError::new(
+                ErrorCode::SessionBusy,
+                "该主机正在连接中，请等待本次连接结束。",
+            ));
+        }
+        Ok(Self {
+            state,
+            host_id: host_id.to_string(),
+        })
+    }
+}
+
+impl Drop for ConnectSlot<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.state.sessions.lock() {
+            sessions.finish_connecting(&self.host_id);
+        }
+    }
+}
+
+/// Reads the host metadata required to open a connection.
+///
+/// Returns a snapshot, not a live row: a session must keep using the config it
+/// was opened with even if the host is edited while connected.
+fn host_snapshot(
+    state: &State<'_, AppState>,
+    host_id: &str,
+) -> Result<host_store::HostRow, CommandError> {
+    let connection = database(state)?;
+    host_store::get(&connection, host_id)
+        .map_err(storage_error)?
+        .ok_or_else(|| CommandError::not_found("该主机不存在，可能已被删除。"))
+}
+
+fn session_summaries(state: &State<'_, AppState>) -> Result<Vec<SessionSummary>, CommandError> {
+    let sessions = session_lock(state)?;
+    Ok(sessions
+        .states()
+        .into_iter()
+        .map(|(info, session_state)| SessionSummary {
+            session_id: info.session_id,
+            host_id: info.host_id,
+            host: info.host,
+            username: info.username,
+            state: session_state,
+            connected_at: info.connected_at,
+            last_error: None,
+        })
+        .collect())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn session_connect(host_id: String) -> Result<SessionConnectResult, CommandError> {
-    let _ = host_id;
-    Err(CommandError::not_delivered("session_connect"))
+pub async fn sessions_list(
+    state: State<'_, AppState>,
+) -> Result<Vec<SessionSummary>, CommandError> {
+    session_summaries(&state)
+}
+
+/// Obtains a one-shot secret for a host, if one is needed.
+///
+/// The value is cloned out of the credential store only for the duration of the
+/// connect attempt. It is held in a `Zeroizing` wrapper so it is wiped on drop,
+/// and it is never placed in an error or a return value.
+fn take_secret(
+    state: &State<'_, AppState>,
+    host_id: &str,
+) -> Result<Option<zeroize::Zeroizing<String>>, CommandError> {
+    let credentials = credential_lock(state)?;
+    Ok(credentials.copy_secret(host_id))
+}
+
+/// Completes trust for an observed key and opens the session.
+///
+/// `pinned` is the fingerprint the user actually saw. The handler refuses any
+/// handshake that presents a different key, so a mid-handshake swap cannot be
+/// smuggled in between observation and authentication.
+async fn finish_connect(
+    state: &State<'_, AppState>,
+    host: host_store::HostRow,
+    pinned: String,
+) -> Result<SessionConnectResult, CommandError> {
+    let secret = take_secret(state, &host.host_id)?;
+
+    // The observed key must equal `pinned` (the handler enforces it), so the
+    // returned fingerprint is intentionally unused here.
+    let (handle, _observed) = crate::ssh::connect_authenticated(
+        &host.host,
+        host.port,
+        &host.username,
+        host.auth_kind,
+        host.key_path.as_deref(),
+        secret.as_ref().map(|value| value.as_str()),
+        Some(&pinned),
+    )
+    .await?;
+
+    let session_id = uuid::Uuid::new_v4().to_string();
+    let info = SessionInfo {
+        session_id: session_id.clone(),
+        host_id: host.host_id.clone(),
+        host: host.host.clone(),
+        port: host.port,
+        username: host.username.clone(),
+        fingerprint_sha256: Some(pinned),
+        connected_at: crate::storage::now_rfc3339_millis(),
+    };
+
+    {
+        let connection = database(state)?;
+        // Metadata only; the timestamp is written before the session is
+        // published so a session can never exist without its connect time.
+        host_store::mark_connected(&connection, &info.host_id, &info.connected_at)
+            .map_err(storage_error)?;
+    }
+
+    let transport = Arc::new(tokio::sync::Mutex::new(handle));
+    {
+        let mut sessions = session_lock(state)?;
+        sessions.insert_session(crate::ssh::Session {
+            info: info.clone(),
+            handle: Arc::clone(&transport),
+            state: SessionState::Connected,
+            host_id: host.host_id,
+            host: host.host,
+            port: host.port,
+            username: host.username,
+            auth_kind: host.auth_kind,
+            key_path: host.key_path,
+        });
+    }
+
+    // Full-state event plus a transport watcher: a dropped connection must be
+    // reported even when no PTY is attached.
+    crate::ssh::session_status::emit(
+        &state.app,
+        &info.session_id,
+        &info.host_id,
+        SessionState::Connected,
+        None,
+        None,
+    );
+    tauri::async_runtime::spawn(crate::ssh::session_status::watch(
+        state.app.clone(),
+        info.session_id.clone(),
+        info.host_id.clone(),
+        transport,
+    ));
+
+    // Connection lifecycle is auditable even before any AI action exists (§10.1).
+    record_connection(
+        state,
+        &info.session_id,
+        &info.host_id,
+        crate::types::audit::AuditOutcome::Connected,
+    );
+
+    Ok(SessionConnectResult::Connected { session: info })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn session_connect(
+    host_id: String,
+    state: State<'_, AppState>,
+) -> Result<SessionConnectResult, CommandError> {
+    let host = host_snapshot(&state, &host_id)?;
+
+    // Already connected: idempotent, as the contract requires. A stale entry for
+    // a dropped transport is retired first so a reconnect is not blocked by it.
+    let existing = {
+        let sessions = session_lock(&state)?;
+        sessions
+            .states()
+            .into_iter()
+            .find(|(info, _)| info.host_id == host_id)
+    };
+    if let Some((info, session_state)) = existing {
+        if session_state == SessionState::Connected {
+            return Ok(SessionConnectResult::Connected { session: info });
+        }
+        crate::ssh::terminal::close_terminal_for_session(
+            &state.app,
+            &info.session_id,
+            crate::types::terminal::TerminalCloseReason::Replaced,
+        );
+        let mut sessions = session_lock(&state)?;
+        sessions.remove_session(&info.session_id);
+        // A retired session's conversation must not survive into the new one.
+        state.ai.drop_session(&info.session_id);
+    }
+
+    // One transport per host: a concurrent attempt is refused, not queued.
+    let _slot = ConnectSlot::claim(state.inner(), &host_id)?;
+
+    // A password host needs a secret before we touch the network at all.
+    let secret_needed = host.auth_kind == AuthKind::Password;
+    if secret_needed {
+        let credentials = credential_lock(&state)?;
+        if !credentials.is_configured(&host_id) {
+            return Err(CommandError::new(
+                ErrorCode::CredentialRequired,
+                "该主机使用密码认证，请先输入密码。",
+            ));
+        }
+    }
+
+    // Known-hosts decision: trusted, changed, or unknown.
+    //
+    // The key type is not known before the handshake, so any stored key for this
+    // host/port is used as the reference and compared after the probe.
+    let trusted = {
+        let connection = database(&state)?;
+        crate::storage::known_hosts::first_for_host(&connection, &host.host, host.port)
+            .map_err(|_| CommandError::internal("读取主机指纹记录时出错。"))?
+    };
+
+    match crate::ssh::probe(&host.host, host.port).await {
+        crate::ssh::ProbeResult::Failed(error) => Err(error),
+        crate::ssh::ProbeResult::KeyObserved(key) => {
+            match trusted {
+                // Trusted and unchanged: connect with the pinned fingerprint.
+                Some(stored) if stored.fingerprint_sha256 == key.fingerprint_sha256 => {
+                    finish_connect(&state, host, stored.fingerprint_sha256).await
+                }
+                // Trusted but different: hard reject, no "continue anyway" path.
+                Some(_) => {
+                    let challenge_id = uuid::Uuid::new_v4().to_string();
+                    let challenge = crate::ssh::build_challenge(
+                        challenge_id.clone(),
+                        &host.host,
+                        host.port,
+                        &key,
+                        crate::types::sessions::HostKeyChallengeReason::Changed,
+                    );
+                    let mut sessions = session_lock(&state)?;
+                    sessions.insert_challenge(crate::ssh::PendingChallenge {
+                        challenge: challenge.clone(),
+                        host_id: host.host_id,
+                        pinned: key.fingerprint_sha256,
+                        auth_kind: host.auth_kind,
+                        key_path: host.key_path,
+                        host: host.host,
+                        port: host.port,
+                        username: host.username,
+                        expires_at_ms: crate::ssh::now_millis() + crate::ssh::challenge_ttl_ms(),
+                    });
+                    Ok(SessionConnectResult::HostKeyChallenge { challenge })
+                }
+                // Unknown host: ask the user, never trust silently.
+                None => {
+                    let challenge_id = uuid::Uuid::new_v4().to_string();
+                    let challenge = crate::ssh::build_challenge(
+                        challenge_id.clone(),
+                        &host.host,
+                        host.port,
+                        &key,
+                        crate::types::sessions::HostKeyChallengeReason::Unknown,
+                    );
+                    let mut sessions = session_lock(&state)?;
+                    sessions.insert_challenge(crate::ssh::PendingChallenge {
+                        challenge: challenge.clone(),
+                        host_id: host.host_id,
+                        pinned: key.fingerprint_sha256,
+                        auth_kind: host.auth_kind,
+                        key_path: host.key_path,
+                        host: host.host,
+                        port: host.port,
+                        username: host.username,
+                        expires_at_ms: crate::ssh::now_millis() + crate::ssh::challenge_ttl_ms(),
+                    });
+                    Ok(SessionConnectResult::HostKeyChallenge { challenge })
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -350,26 +758,257 @@ pub async fn session_connect(host_id: String) -> Result<SessionConnectResult, Co
 pub async fn session_resolve_host_key(
     challenge_id: String,
     decision: HostKeyDecision,
+    state: State<'_, AppState>,
 ) -> Result<SessionConnectResult, CommandError> {
-    let _ = (challenge_id, decision);
-    Err(CommandError::not_delivered("session_resolve_host_key"))
+    let Some(pending) = ({
+        let mut sessions = session_lock(&state)?;
+        // Deliberately not pruned here: the command needs to tell "expired" from
+        // "never existed" so the UI can offer the right recovery.
+        sessions.take_challenge(&challenge_id)
+    }) else {
+        return Err(CommandError::new(
+            ErrorCode::ChallengeNotFound,
+            "该指纹确认已失效，请重新连接主机。",
+        ));
+    };
+
+    if pending.expires_at_ms <= crate::ssh::now_millis() {
+        return Err(CommandError::new(
+            ErrorCode::ChallengeExpired,
+            "该指纹确认已过期，请重新连接主机。",
+        ));
+    }
+
+    // The decision must be one the backend offered for this challenge.
+    if !pending.challenge.allowed_decisions.contains(&decision) {
+        return Err(CommandError::new(
+            ErrorCode::DecisionNotAllowed,
+            "后端未允许该种指纹决策。",
+        ));
+    }
+
+    if decision == HostKeyDecision::Reject {
+        return Ok(SessionConnectResult::Rejected);
+    }
+
+    let _slot = ConnectSlot::claim(state.inner(), &pending.host_id)?;
+
+    let host = host_snapshot(&state, &pending.host_id)?;
+
+    // Trust is recorded only after the pinned key successfully authenticates, so
+    // a failed login cannot leave a permanently trusted entry behind.
+    let result = finish_connect(&state, host.clone(), pending.pinned.clone()).await;
+
+    if let Ok(SessionConnectResult::Connected { .. }) = &result {
+        let connection = database(&state)?;
+        crate::ssh::remember_host_key(
+            &connection,
+            &host.host,
+            host.port,
+            &pending.challenge.key_type,
+            &pending.pinned,
+            &pending.challenge.public_key,
+        )?;
+    }
+
+    result
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn session_reconnect(session_id: String) -> Result<SessionInfo, CommandError> {
-    let _ = session_id;
-    Err(CommandError::not_delivered("session_reconnect"))
+pub async fn session_close(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    // Retire the PTY first so its reader task stops before the transport drops,
+    // and the user gets one `terminal-closed` with the real reason.
+    crate::ssh::terminal::close_terminal_for_session(
+        &state.app,
+        &session_id,
+        crate::types::terminal::TerminalCloseReason::UserDetach,
+    );
+
+    let removed = {
+        let mut sessions = session_lock(&state)?;
+        sessions.remove_session(&session_id)
+    };
+    // Closing a session deletes its conversation and cancels any live run (§6.4).
+    state.ai.drop_session(&session_id);
+    // Closing is idempotent: a session that is already gone is not an error, but
+    // the connection must be dropped so the transport closes.
+    if let Some(session) = removed {
+        let closed_session_id = session.info.session_id.clone();
+        let closed_host_id = session.host_id.clone();
+        drop(session);
+        crate::ssh::session_status::emit(
+            &state.app,
+            &closed_session_id,
+            &closed_host_id,
+            SessionState::Closed,
+            Some(crate::types::sessions::SessionStatusReason::User),
+            None,
+        );
+        record_connection(
+            &state,
+            &closed_session_id,
+            &closed_host_id,
+            crate::types::audit::AuditOutcome::Disconnected,
+        );
+    }
+    Ok(())
 }
 
+/// Reopens the transport for an existing session as a **new** session.
+///
+/// Contract §6.3 / §7: the old session and its PTY are retired first, so no
+/// authorization, proposal or attachment can be reused. A changed host key is a
+/// hard reject (`hostKeyChanged`); an untrusted host cannot be silently trusted
+/// by reconnecting.
 #[tauri::command]
 #[specta::specta]
-pub async fn session_close(session_id: String) -> Result<(), CommandError> {
-    let _ = session_id;
-    Err(CommandError::not_delivered("session_close"))
+pub async fn session_reconnect(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<SessionInfo, CommandError> {
+    let host_id = {
+        let sessions = session_lock(&state)?;
+        sessions
+            .get(&session_id)
+            .map(|session| session.host_id.clone())
+            .ok_or_else(|| CommandError::not_found("该会话不存在，可能已关闭。"))?
+    };
+    let host = host_snapshot(&state, &host_id)?;
+
+    // A password host needs its in-memory secret; it is not re-prompted here
+    // because the contract maps a missing secret to `credentialRequired`.
+    if host.auth_kind == AuthKind::Password && !credential_lock(&state)?.is_configured(&host_id) {
+        return Err(CommandError::new(
+            ErrorCode::CredentialRequired,
+            "该主机需要重新输入密码后才能重连。",
+        ));
+    }
+
+    let trusted = {
+        let connection = database(&state)?;
+        crate::storage::known_hosts::first_for_host(&connection, &host.host, host.port)
+            .map_err(|_| CommandError::internal("读取主机指纹记录时出错。"))?
+    };
+    let Some(trusted) = trusted else {
+        // Trust must be established through the challenge flow, not a reconnect.
+        return Err(CommandError::new(
+            ErrorCode::ReconnectFailed,
+            "该主机尚未被信任，请重新连接并确认指纹。",
+        ));
+    };
+
+    let _slot = ConnectSlot::claim(state.inner(), &host_id)?;
+
+    // Retire the old session and its PTY before touching the network.
+    crate::ssh::session_status::emit(
+        &state.app,
+        &session_id,
+        &host_id,
+        SessionState::Reconnecting,
+        Some(crate::types::sessions::SessionStatusReason::User),
+        None,
+    );
+    crate::ssh::terminal::close_terminal_for_session(
+        &state.app,
+        &session_id,
+        crate::types::terminal::TerminalCloseReason::Replaced,
+    );
+    // Only a session that was still connected produces a disconnect record; an
+    // already-dropped session was recorded by the transport watcher.
+    let was_connected = {
+        let mut sessions = session_lock(&state)?;
+        let was_connected = sessions
+            .get(&session_id)
+            .map(|session| session.state == SessionState::Connected)
+            .unwrap_or(false);
+        sessions.remove_session(&session_id);
+        was_connected
+    };
+    // Reconnect produces a new session id; old history and authorizations die
+    // with the old one (§5.2, §6.4).
+    state.ai.drop_session(&session_id);
+    if was_connected {
+        record_connection(
+            &state,
+            &session_id,
+            &host_id,
+            crate::types::audit::AuditOutcome::Disconnected,
+        );
+    }
+
+    let observed = match crate::ssh::probe(&host.host, host.port).await {
+        crate::ssh::ProbeResult::Failed(_) => {
+            return Err(CommandError::new(
+                ErrorCode::ReconnectFailed,
+                "重新连接失败，请检查网络后手动重试。",
+            ))
+        }
+        crate::ssh::ProbeResult::KeyObserved(key) => key,
+    };
+
+    if observed.fingerprint_sha256 != trusted.fingerprint_sha256 {
+        return Err(CommandError::new(
+            ErrorCode::HostKeyChanged,
+            "主机密钥已变化，重连被拒绝。请人工核对后删除主机并重新添加。",
+        ));
+    }
+
+    match finish_connect(&state, host, trusted.fingerprint_sha256).await {
+        Ok(SessionConnectResult::Connected { session }) => Ok(session),
+        // Reconnect never returns a challenge or a rejection; those paths only
+        // exist for a fresh `session_connect`.
+        Ok(_) => Err(CommandError::new(
+            ErrorCode::ReconnectFailed,
+            "重新连接未建立会话，请手动重试。",
+        )),
+        Err(error) => Err(match error.code {
+            ErrorCode::AuthFailed
+            | ErrorCode::CredentialRequired
+            | ErrorCode::HostKeyChanged
+            | ErrorCode::HostUnreachable => error,
+            _ => CommandError::new(ErrorCode::ReconnectFailed, "重新连接失败，请手动重试。"),
+        }),
+    }
 }
 
 // --- Terminal (contract §6.3 / §8.1, delivered in P1d) ---------------------
+
+/// Releases the "one attach at a time" reservation on every exit path.
+struct AttachSlot<'a> {
+    state: &'a AppState,
+    session_id: String,
+}
+
+impl<'a> AttachSlot<'a> {
+    fn claim(state: &'a AppState, session_id: &str) -> Result<Self, CommandError> {
+        let mut sessions = state
+            .sessions
+            .lock()
+            .map_err(|_| CommandError::internal("会话状态当前不可用。"))?;
+        if sessions.has_attachment(session_id) || !sessions.begin_attach(session_id) {
+            return Err(CommandError::new(
+                ErrorCode::TerminalAlreadyAttached,
+                "该会话已有终端，请复用或先 detach。",
+            ));
+        }
+        Ok(Self {
+            state,
+            session_id: session_id.to_string(),
+        })
+    }
+}
+
+impl Drop for AttachSlot<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = self.state.sessions.lock() {
+            sessions.finish_attach(&self.session_id);
+        }
+    }
+}
 
 #[tauri::command]
 #[specta::specta]
@@ -378,46 +1017,238 @@ pub async fn terminal_attach(
     cols: u16,
     rows: u16,
     output: Channel<RawTerminalChunk>,
+    state: State<'_, AppState>,
 ) -> Result<TerminalInfo, CommandError> {
-    let _ = (session_id, cols, rows, output);
-    Err(CommandError::not_delivered("terminal_attach"))
+    let handle = {
+        let sessions = session_lock(&state)?;
+        let Some(session) = sessions.get(&session_id) else {
+            tracing::warn!(session_id = %session_id, "terminal attach for an unknown session");
+            return Err(CommandError::new(
+                ErrorCode::NotConnected,
+                "该会话不存在或已断开。",
+            ));
+        };
+        Arc::clone(&session.handle)
+    };
+
+    let _slot = AttachSlot::claim(state.inner(), &session_id)?;
+
+    // Open the channel and request the PTY before publishing the attachment, so
+    // a failed setup never leaves a half-attached terminal in the registry.
+    let channel = {
+        let handle = handle.lock().await;
+        handle.channel_open_session().await.map_err(|error| {
+            // A refused channel is a server/PTY policy answer, not a dropped
+            // transport: reporting `notConnected` here would make the UI offer a
+            // pointless reconnect.
+            tracing::warn!(?error, "channel_open_session failed");
+            CommandError::new(
+                ErrorCode::PtyUnavailable,
+                "服务器拒绝打开终端通道，请检查 SSH 服务的会话限制。",
+            )
+        })?
+    };
+
+    let info = crate::ssh::terminal::build_info(&session_id, cols, rows);
+    if channel
+        .request_pty(
+            true,
+            "xterm-256color",
+            u32::from(info.cols),
+            u32::from(info.rows),
+            0,
+            0,
+            &[],
+        )
+        .await
+        .is_err()
+    {
+        let _ = channel.close().await;
+        return Err(CommandError::new(
+            ErrorCode::PtyUnavailable,
+            "服务器拒绝分配终端，请检查 SSH 服务的 PTY 限制。",
+        ));
+    }
+    if channel.request_shell(true).await.is_err() {
+        let _ = channel.close().await;
+        return Err(CommandError::new(
+            ErrorCode::PtyUnavailable,
+            "服务器拒绝打开交互式 shell。",
+        ));
+    }
+
+    let (read, writer) = channel.split();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
+    let attachment = crate::ssh::terminal::Attachment::new(info.clone(), Arc::new(writer), stop_tx);
+    let flow = Arc::clone(attachment.flow());
+
+    // Another attach winning the race must not leave an orphan PTY behind.
+    let rejected = {
+        let mut sessions = session_lock(&state)?;
+        match sessions.insert_attachment(attachment) {
+            Ok(()) => None,
+            Err(existing) => Some(Arc::clone(&existing.writer)),
+        }
+    };
+    if let Some(writer) = rejected {
+        let _ = writer.close().await;
+        return Err(CommandError::new(
+            ErrorCode::TerminalAlreadyAttached,
+            "该会话已有终端，请复用或先 detach。",
+        ));
+    }
+
+    tauri::async_runtime::spawn(crate::ssh::terminal::pump_output(
+        read,
+        output,
+        Arc::clone(&flow),
+        state.app.clone(),
+        info.session_id.clone(),
+        info.terminal_id.clone(),
+        stop_rx,
+    ));
+    tauri::async_runtime::spawn(crate::ssh::terminal::watch_ack(
+        flow,
+        state.app.clone(),
+        info.session_id.clone(),
+        info.terminal_id.clone(),
+    ));
+
+    tracing::info!(
+        session_id = %info.session_id,
+        cols = info.cols,
+        rows = info.rows,
+        "terminal attached"
+    );
+    Ok(info)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn terminal_write(session_id: String, data: String) -> Result<(), CommandError> {
-    let _ = (session_id, data);
-    Err(CommandError::not_delivered("terminal_write"))
+pub async fn terminal_write(
+    session_id: String,
+    data: String,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    crate::ssh::terminal::validate_write(&data)?;
+    if data.is_empty() {
+        return Ok(());
+    }
+
+    let writer = {
+        let sessions = session_lock(&state)?;
+        if sessions.get(&session_id).is_none() {
+            return Err(CommandError::new(
+                ErrorCode::NotConnected,
+                "该会话不存在或已断开。",
+            ));
+        }
+        let attachment = sessions
+            .attachment(&session_id)
+            .ok_or_else(|| CommandError::new(ErrorCode::TerminalNotAttached, "终端尚未打开。"))?;
+        Arc::clone(&attachment.writer)
+    };
+
+    // Human keystrokes are written verbatim: no parsing, no command extraction,
+    // no execution on this side (§6.3). A dead transport is a connection loss,
+    // reported through `terminal-closed` rather than a fake success.
+    if writer.data_bytes(data.into_bytes()).await.is_err() {
+        crate::ssh::terminal::close_terminal_for_session(
+            &state.app,
+            &session_id,
+            crate::types::terminal::TerminalCloseReason::ConnectionLost,
+        );
+    }
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn terminal_resize(session_id: String, cols: u16, rows: u16) -> Result<(), CommandError> {
-    let _ = (session_id, cols, rows);
-    Err(CommandError::not_delivered("terminal_resize"))
+pub async fn terminal_resize(
+    session_id: String,
+    cols: u16,
+    rows: u16,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let writer = {
+        let sessions = session_lock(&state)?;
+        if sessions.get(&session_id).is_none() {
+            return Err(CommandError::new(
+                ErrorCode::NotConnected,
+                "该会话不存在或已断开。",
+            ));
+        }
+        let attachment = sessions
+            .attachment(&session_id)
+            .ok_or_else(|| CommandError::new(ErrorCode::TerminalNotAttached, "终端尚未打开。"))?;
+        Arc::clone(&attachment.writer)
+    };
+
+    let cols = u32::from(crate::ssh::terminal::clamp_cols(cols));
+    let rows = u32::from(crate::ssh::terminal::clamp_rows(rows));
+    let _ = writer.window_change(cols, rows, 0, 0).await;
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn terminal_ack(session_id: String, bytes: u64) -> Result<(), CommandError> {
-    let _ = (session_id, bytes);
-    Err(CommandError::not_delivered("terminal_ack"))
+pub async fn terminal_ack(
+    session_id: String,
+    bytes: u64,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    // Unknown sessions and stale acks are silently ignored (§6.3): an ack is a
+    // flow-control hint, never an authorization or a command.
+    let flow = {
+        let sessions = session_lock(&state)?;
+        sessions
+            .attachment(&session_id)
+            .map(|attachment| Arc::clone(attachment.flow()))
+    };
+    if let Some(flow) = flow {
+        flow.ack(bytes);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn terminal_detach(session_id: String) -> Result<(), CommandError> {
-    let _ = session_id;
-    Err(CommandError::not_delivered("terminal_detach"))
+pub async fn terminal_detach(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    // Idempotent: detaching a session without a PTY is a no-op, and the SSH
+    // session stays open for AI tools (§6.3).
+    crate::ssh::terminal::close_terminal_for_session(
+        &state.app,
+        &session_id,
+        crate::types::terminal::TerminalCloseReason::UserDetach,
+    );
+    Ok(())
 }
 
 // --- AI (contract §6.4, delivered in P3) -----------------------------------
 
 #[tauri::command]
 #[specta::specta]
-pub async fn ai_conversation_get(session_id: String) -> Result<ConversationView, CommandError> {
-    let _ = session_id;
-    Err(CommandError::not_delivered("ai_conversation_get"))
+pub async fn ai_conversation_get(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<ConversationView, CommandError> {
+    ai_session(&state, &session_id)?;
+    Ok(state.ai.view(&session_id))
+}
+
+/// Validates the one editable input before a run is reserved.
+fn validate_ai_text(text: &str) -> Result<&str, CommandError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(CommandError::invalid_argument("消息不能为空。").with_field("text"));
+    }
+    if text.len() > crate::ai::MAX_USER_TEXT_BYTES {
+        return Err(CommandError::invalid_argument("消息过长，请缩短后重试。").with_field("text"));
+    }
+    Ok(text)
 }
 
 #[tauri::command]
@@ -426,16 +1257,119 @@ pub async fn ai_send_message(
     session_id: String,
     text: String,
     on_event: Channel<AiEvent>,
+    state: State<'_, AppState>,
 ) -> Result<AiRunHandle, CommandError> {
-    let _ = (session_id, text, on_event);
-    Err(CommandError::not_delivered("ai_send_message"))
+    // Only a connected session may start a run: a disconnected one has no live
+    // transport for the tools that land later, and the UI already disables input.
+    let info = {
+        let sessions = session_lock(&state)?;
+        let session = sessions
+            .get(&session_id)
+            .ok_or_else(|| CommandError::not_found("该会话不存在，可能已关闭。"))?;
+        if session.state != SessionState::Connected {
+            return Err(CommandError::new(
+                ErrorCode::NotConnected,
+                "SSH 会话已断开，请先手动重连。",
+            ));
+        }
+        session.info.clone()
+    };
+
+    let text = validate_ai_text(&text)?;
+    let config = llm_request_config(&state)?;
+    let run = state.ai.begin_run(&session_id, text)?;
+    let handle = run.handle.clone();
+
+    tauri::async_runtime::spawn(crate::ai::run(crate::ai::RunInput {
+        service: Arc::clone(&state.ai),
+        session_id,
+        host: info.host,
+        port: info.port,
+        username: info.username,
+        handle: run.handle,
+        cancel: run.cancel,
+        context: run.context,
+        request: crate::ai::provider::LlmRequest {
+            provider: config.provider,
+            base_url: config.base_url,
+            model: config.model,
+            api_key: config.api_key,
+            messages: Vec::new(),
+        },
+        channel: on_event,
+    }));
+
+    Ok(handle)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn ai_cancel_run(run_id: String) -> Result<(), CommandError> {
-    let _ = run_id;
-    Err(CommandError::not_delivered("ai_cancel_run"))
+pub async fn ai_cancel_run(run_id: String, state: State<'_, AppState>) -> Result<(), CommandError> {
+    // Cooperative: the run task stops at the next stream read and emits its own
+    // `runFinished(cancelled)`, so exactly one terminal event is produced.
+    state.ai.cancel(&run_id)
+}
+
+/// Looks up a session without requiring it to be connected.
+fn ai_session(state: &State<'_, AppState>, session_id: &str) -> Result<SessionInfo, CommandError> {
+    let sessions = session_lock(state)?;
+    sessions
+        .get(session_id)
+        .map(|session| session.info.clone())
+        .ok_or_else(|| CommandError::not_found("该会话不存在，可能已关闭。"))
+}
+
+/// Resolved, validated model configuration for one run.
+struct LlmRequestConfig {
+    provider: crate::types::settings::LlmProvider,
+    base_url: String,
+    model: String,
+    api_key: Option<zeroize::Zeroizing<String>>,
+}
+
+/// Re-derives the provider configuration on every send (contract §6.4).
+///
+/// Nothing is cached: a settings change takes effect on the next message, and a
+/// missing model or key fails closed instead of calling a default endpoint.
+fn llm_request_config(state: &State<'_, AppState>) -> Result<LlmRequestConfig, CommandError> {
+    let llm = {
+        let connection = database(state)?;
+        crate::settings::load_llm(&connection)
+            .map_err(|_| CommandError::internal("读取模型设置时出错。"))?
+    };
+
+    if llm.model.trim().is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::ProviderNotConfigured,
+            "尚未配置模型名称，请前往设置填写。",
+        ));
+    }
+    if crate::settings::validate_base_url(&llm.base_url).is_err() {
+        return Err(CommandError::new(
+            ErrorCode::ProviderNotConfigured,
+            "模型地址不符合要求，请前往设置修正。",
+        ));
+    }
+
+    let api_key = crate::credentials::llm_api_key().map_err(|_| {
+        CommandError::new(
+            ErrorCode::ProviderNotConfigured,
+            "无法读取 API Key，请检查系统钥匙串后重试。",
+        )
+    })?;
+    if llm.provider == crate::types::settings::LlmProvider::OpenaiCompatible && api_key.is_none() {
+        return Err(CommandError::new(
+            ErrorCode::ProviderNotConfigured,
+            "该模型提供方需要 API Key，请前往设置提交。",
+        ));
+    }
+
+    Ok(LlmRequestConfig {
+        provider: llm.provider,
+        base_url: llm.base_url,
+        model: llm.model,
+        api_key,
+    })
 }
 
 // --- Approval (contract §6.5, delivered in P2) -----------------------------
@@ -459,62 +1393,116 @@ pub async fn approval_decide(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn audit_list(query: AuditQuery) -> Result<AuditPage, CommandError> {
-    let _ = query;
-    Err(CommandError::new(
-        crate::error::ErrorCode::AuditUnavailable,
-        "审计存储尚未启用，无法读取审计记录。",
-    ))
+pub async fn audit_list(
+    query: AuditQuery,
+    state: State<'_, AppState>,
+) -> Result<AuditPage, CommandError> {
+    let connection = database(&state)?;
+    crate::audit::store::list(&connection, &query).map_err(audit_error)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn audit_get(entry_id: String) -> Result<AuditEntry, CommandError> {
-    let _ = entry_id;
-    Err(CommandError::new(
-        crate::error::ErrorCode::AuditUnavailable,
-        "审计存储尚未启用，无法读取审计记录。",
-    ))
+pub async fn audit_get(
+    entry_id: String,
+    state: State<'_, AppState>,
+) -> Result<AuditEntry, CommandError> {
+    let connection = database(&state)?;
+    crate::audit::store::get(&connection, &entry_id)
+        .map_err(audit_error)?
+        .ok_or_else(|| CommandError::not_found("该审计记录不存在。"))
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn audit_verify() -> Result<AuditVerification, CommandError> {
-    Err(CommandError::new(
-        crate::error::ErrorCode::AuditUnavailable,
-        "审计存储尚未启用，无法校验哈希链。",
-    ))
+pub async fn audit_verify(state: State<'_, AppState>) -> Result<AuditVerification, CommandError> {
+    let connection = database(&state)?;
+    crate::audit::store::verify(&connection, state.audit_keys.as_ref(), &state.audit_dir)
+        .map_err(audit_error)
 }
 
-// --- Settings (contract §6.6; P1 reads defaults, P3 adds the key) ----------
+// --- Settings (contract §6.6; delivered with the settings slice) ------------
+
+/// Builds the IPC settings snapshot from the database, the keychain state and
+/// the audit key status.
+///
+/// A keychain read failure is reported instead of guessing `false`: claiming a
+/// key is absent while one is stored would send the user into a re-entry loop.
+fn settings_snapshot(state: &State<'_, AppState>) -> Result<AppSettings, CommandError> {
+    let api_key_configured = crate::credentials::llm_api_key_configured()
+        .map_err(|_| CommandError::internal("无法确认 API Key 状态，系统钥匙串当前不可用。"))?;
+    let audit_status = if state.audit_keys.is_some() {
+        crate::types::settings::AuditKeyStatus::Available
+    } else {
+        crate::types::settings::AuditKeyStatus::Unavailable
+    };
+    let connection = database(state)?;
+    crate::settings::snapshot(&connection, api_key_configured, audit_status)
+        .map_err(|_| CommandError::internal("读取设置时出错。"))
+}
+
+fn settings_error(error: crate::settings::UpdateError) -> CommandError {
+    match error {
+        crate::settings::UpdateError::Invalid(field) => {
+            CommandError::new(ErrorCode::InvalidArgument, field.message).with_field(field.field)
+        }
+        crate::settings::UpdateError::Storage(_) => CommandError::internal("保存设置时出错。"),
+    }
+}
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_get() -> Result<AppSettings, CommandError> {
-    Err(CommandError::not_delivered("settings_get"))
+pub async fn settings_get(state: State<'_, AppState>) -> Result<AppSettings, CommandError> {
+    settings_snapshot(&state)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_update_llm(input: LlmSettingsInput) -> Result<AppSettings, CommandError> {
-    let _ = input;
-    Err(CommandError::not_delivered("settings_update_llm"))
+pub async fn settings_update_llm(
+    input: LlmSettingsInput,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    {
+        let connection = database(&state)?;
+        crate::settings::update_llm(&connection, &input).map_err(settings_error)?;
+    }
+    settings_snapshot(&state)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_set_api_key(api_key: String) -> Result<AppSettings, CommandError> {
-    let _ = api_key;
-    Err(CommandError::new(
-        crate::error::ErrorCode::CredentialStoreUnavailable,
-        "系统钥匙串尚未接入，无法保存 API Key。请仅在本次运行中使用内存凭据。",
-    ))
+pub async fn settings_set_api_key(
+    api_key: String,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    // The key goes straight into the keychain and is never logged, echoed or
+    // kept in application state.
+    crate::credentials::set_llm_api_key(&api_key).map_err(|error| match error {
+        crate::credentials::LlmKeyError::InvalidLength => {
+            CommandError::new(ErrorCode::InvalidArgument, "API Key 不能为空或过长。")
+                .with_field("apiKey")
+        }
+        crate::credentials::LlmKeyError::Unavailable => CommandError::new(
+            ErrorCode::CredentialStoreUnavailable,
+            "系统钥匙串不可用，无法保存 API Key。",
+        ),
+    })?;
+    settings_snapshot(&state)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_clear_api_key() -> Result<AppSettings, CommandError> {
-    Err(CommandError::not_delivered("settings_clear_api_key"))
+pub async fn settings_clear_api_key(
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    // Idempotent: clearing an absent key succeeds.
+    crate::credentials::clear_llm_api_key().map_err(|_| {
+        CommandError::new(
+            ErrorCode::CredentialStoreUnavailable,
+            "系统钥匙串不可用，无法清除 API Key。",
+        )
+    })?;
+    settings_snapshot(&state)
 }
 
 #[cfg(test)]
@@ -580,23 +1568,18 @@ mod tests {
         )
         .await;
         assert!(scoped.is_err(), "scope stub must fail closed");
-
-        let terminal = terminal_write("session".to_string(), "rm -rf /".to_string()).await;
-        assert!(terminal.is_err(), "terminal stub must not write to SSH");
     }
 
-    /// P1b is still not wired to `sessions_*`, so those must keep failing closed
-    /// even though the host layer now works.
+    /// P2 surfaces must keep failing closed even though P1b–P1d landed.
+    ///
+    /// Terminal, reconnect and approval commands now need a live session, a
+    /// Tauri `State` or both, which a unit test cannot construct. Their pure
+    /// logic lives in `ssh::terminal` / `ssh` and is covered there; the command
+    /// wiring is covered by the desktop smoke run.
     #[tokio::test]
-    async fn session_and_terminal_commands_still_fail_closed() {
-        let connect = session_connect("host".to_string()).await;
-        assert_eq!(
-            connect.expect_err("session_connect is P1c").code,
-            crate::error::ErrorCode::Unavailable
-        );
-
-        let attach = terminal_attach("s".to_string(), 80, 24, Channel::new(|_| Ok(()))).await;
-        assert!(attach.is_err());
+    async fn the_approval_stub_still_fails_closed() {
+        let denied = approval_decide("proposal".to_string(), ApprovalDecision::AllowOnce).await;
+        assert!(denied.is_err(), "approval must fail closed until P2b");
     }
 
     // --- P1b host layer ---------------------------------------------------
@@ -625,13 +1608,26 @@ mod tests {
         let connection = open_in_memory().unwrap();
         let credentials = CredentialStore::new();
         let row = host_store::create(&connection, &sample_input("demo", "demo.example")).unwrap();
-        let detail = host_detail(row, &credentials);
+        let detail = host_detail(row, &credentials, None);
 
         assert_eq!(detail.connection.state, ConnectionState::Idle);
         assert_eq!(detail.connection.session_id, None);
         // A brand new host has no credential: the UI must prompt, not assume.
         assert!(!detail.credential.configured);
         assert!(!detail.credential.persisted);
+    }
+
+    #[test]
+    fn a_live_session_is_reported_as_connected() {
+        let connection = open_in_memory().unwrap();
+        let credentials = CredentialStore::new();
+        let row = host_store::create(&connection, &sample_input("demo", "demo.example")).unwrap();
+        let detail = host_detail(row, &credentials, Some("session-1".to_string()));
+
+        // The list must not claim a host is connected without a session; the
+        // inverse — hiding a live session — is just as wrong.
+        assert_eq!(detail.connection.state, ConnectionState::Connected);
+        assert_eq!(detail.connection.session_id.as_deref(), Some("session-1"));
     }
 
     #[test]
@@ -675,7 +1671,7 @@ mod tests {
         input.key_path = Some("~/.ssh/id_ed25519".to_string());
 
         let row = host_store::create(&connection, &input).unwrap();
-        let detail = host_detail(row, &credentials);
+        let detail = host_detail(row, &credentials, None);
         assert_eq!(detail.key_path.as_deref(), Some("~/.ssh/id_ed25519"));
 
         // The list view drops the path and the creation time.

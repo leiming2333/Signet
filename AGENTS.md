@@ -26,17 +26,17 @@
 |---|---|
 | IPC 契约与 bindings 生成 | 已接入 tauri-specta；`src/bindings.ts` 是生成文件（29 命令 / 3 事件 / 42 错误码），用 `cargo run --bin export_bindings` 更新 |
 | Tauri 命令面 | 29 个契约命令全部注册；未实现者返回 `unavailable`，`approval_decide` 的 stub 不可能返回 approved |
-| SSH 连接、密码/私钥认证、known_hosts | 原型 `ssh_*` 5 个命令已移出注册表；`src-tauri/src/legacy/` 不参与编译；契约版本未实现 |
-| PTY、输入、resize、ack、背压、detach | 原型已移出注册表；契约版本未实现 |
+| SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码与私钥认证、未知主机挑战、密钥变化硬拒绝；已知主机库为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已在 P1c 删除 |
+| PTY、输入、resize、ack、背压、detach | P1d 完成：`terminal_attach` / `terminal_write` / `terminal_resize` / `terminal_ack` / `terminal_detach` 已接真实 SSH 通道；1 MiB 未确认窗口、累计 ack、30 秒无 ack 关闭并发出 `terminal-closed`（`ackTimeout`）；远端 EOF 为 `remoteEof`，会话关闭 / detach 为 `userDetach` |
 | 主机 CRUD、凭据 | P1b 完成：8 个 `hosts_*` 命令已接 SQLite 持久化 + 内存凭据后端，数据真正落盘；`persist: true` 仍返回 `credentialStoreUnavailable`。前端主机页在 real 模式下已可用 |
-| 会话列表、重连 | Rust 未实现（stub）；mock 有重连与失效路径；重连排到 P2 |
-| AI 对话、流式、工具调用 | 已有固定场景 mock 和流顺序 guard；没有 LLM 调用，Rust 未实现 |
+| 会话列表、重连 | P2b 完成 `session_reconnect` 与 `session-status`：旧会话与 PTY 先以 `replaced` 退役，指纹变化硬拒绝，成功则生成新 `sessionId`；传输断开由后台任务每秒检查 `Handle::is_closed` 发现并置 `disconnected`。`sessions_list` 返回真实状态 |
+| AI 对话、流式、工具调用 | P3 文本对话完成：`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON / OpenAI 兼容 SSE），`channels.ai` 已交付；`seq` 连续、`runFinished` 唯一、取消为协作式。工具调用、命令提议与执行未实现，因此 `approval_decide` 仍失败关闭 |
 | 审批、原生确认 | 已有纯展示审批卡片、runtime 容器、mock 拦截与独立模拟系统确认；真实审批和 Rust 原生确认未实现 |
-| 审计、哈希链、命令加密 | 已有只读 mock handler 和模拟校验；没有真实存储、加密或 HMAC 实现 |
-| 设置、BYOK、Ollama | 前端设置页已实现：提供方切换（Ollama / OpenAI 兼容）、Base URL、模型选择（预置建议 + 自由输入）、API Key 一次性提交/清除。Rust 侧 `settings_*` 仍是 stub，因此 real 模式下本页失败关闭 |
-| 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 按能力开放：P1b 的 8 个 `hosts_*` 已可用，其余命令与 channel 仍失败关闭 |
-| 前端状态管理 | Zustand 已有 runtime / hosts store 和模拟确认；终端、AI、审批、审计、设置领域 store 未实现 |
-| 连接后工作区 | 已并入主应用导航（主机页点「连接」→ 指纹确认 → 工作区）。终端 + AI 对话 + 审批卡片 + 只读审计，走 runtime，mock 可跑通；`/workspace.html` 保留为独立开发入口。Rust 后端仍为 stub |
+| 审计、哈希链、命令加密 | P2a 完成：追加-only 表（触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 已实现，连接/断开写 `connection` 记录。提议/审批/执行记录与 `auditKeyUnavailable` 门禁待 P2b |
+| 设置、BYOK、Ollama | 设置后端完成：4 个 `settings_*` 命令真实实现，非秘密配置（provider / baseUrl / model）落 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。前端设置页在 real 模式可用。LLM 调用本身仍属 P3 |
+| 前端 runtime | `src/lib/runtime/` 从生成 bindings 派生命令与事件接口；主应用默认 mock；real 按能力开放：P1b 的 8 个 `hosts_*`、P1c/P2b 的 5 个 `session_*`、P1d 的 5 个 `terminal_*`、P2a 的 3 个 `audit_*`、设置切片 4 个 `settings_*` 与 P3 的 3 个 `ai_*` 已可用，`channels.ai` 已交付，`terminalClosed` / `auditAppended` / `sessionStatus` 事件已交付；审批与工具执行仍失败关闭 |
+| 前端状态管理 | Zustand 已有 runtime / hosts store 和模拟确认；审计页用页面局部状态 + runtime；终端、AI、审批、设置领域 store 未实现 |
+| 连接后工作区 | 已并入主应用导航（主机页点「连接」→ 凭据输入 → 指纹确认 → 工作区）。real 模式可完成一次性凭据输入、未知主机挑战、真实 SSH 会话与真实 PTY：终端字节直通 xterm，输入只走人工通道，远端 EOF / ack 超时后面板显示「终端已关闭」并禁用输入；传输断开时进入断线态并提供「手动重连」，重连不弹信任框且密钥变化会硬拒绝。AI 文本对话在配置模型后可用（流式 + 停止），但没有工具调用与提议；审批在 real 模式仍失败关闭。mock 可跑通终端 + AI 对话 + 审批卡片 + 只读审计 |
 | 测试框架 | 已接入 Vitest + Testing Library；`pnpm test` 运行 runtime / mock / 审批 / 主机页 / 契约清单测试 |
 | Rust 测试 | `cargo test --lib` 可运行（`build.rs` 为测试目标补 Common Controls 清单，修复 0xc0000139） |
 | CSP | `tauri.conf.json` 里为 `null`，发布前必须修 |
@@ -45,9 +45,13 @@
 
 Runtime 基础模块的独立开发入口是 `/runtime.html`（`pnpm dev:runtime`）。主应用 `App.tsx` 现在使用同一 runtime 选择，默认页面是主机元数据页；它仍不是完整产品验收入口。
 
-`src/lib/runtime/real.ts` 采用**按能力开放**，不是单一总开关：`DELIVERED_COMMANDS` 列出已实现的 Rust 命令（当前是 P1b 的 8 个 `hosts_*`），其余命令、事件订阅和两个 channel 一律返回 `unavailable`。`REAL_CONTRACT_READY` 仍为 `false`，因为完整用户流程还需要 `session_*` / `terminal_*`（P1c/P1d）。不要用环境变量绕过这个门禁。
+`src/lib/runtime/real.ts` 采用**按能力开放**，不是单一总开关：`DELIVERED_COMMANDS` 列出已实现的 Rust 命令（当前是 P1b 的 8 个 `hosts_*`、P1c/P2b 的 5 个 `session_*`、P1d 的 5 个 `terminal_*`、P2a 的 3 个 `audit_*`、设置切片的 4 个 `settings_*` 与 P3 的 3 个 `ai_*`），`DELIVERED_EVENTS` 只放行 `terminalClosed` / `auditAppended` / `sessionStatus`，`channels.ai` 已交付；其余命令一律返回 `unavailable`。`REAL_CONTRACT_READY` 仍为 `false`，因为完整用户流程还需要审批、原生确认与 AI 工具执行（P2b 与 P3 余下部分）。不要用环境变量绕过这个门禁。
 
-主机页只管理 `HostSummary` / `HostInput` 元数据，不收集密码、口令或私钥内容。real 模式下主机 CRUD 已真实落盘到 `app_data_dir/sshai.db`；mock 模式仍只存内存。凭据输入、连接流程与主机指纹挑战仍未实现。旧 `AppPrototype.tsx`、`ConnectPanel.tsx`、`TerminalView.tsx` 和 `src/lib/api.ts` 保留为未挂载的迁移参考，不要重新路由到它们。
+AI 在 real 模式目前**只做文本对话**：`ai_send_message` 从设置读 provider / baseUrl / model，API Key 只在 Rust 侧从钥匙串取出并放进请求头；模型回复按 30 ms / 2 KiB 合并、脱敏后经 `channels.ai` 发送，`seq` 连续且 `runFinished` 只出现一次。系统提示由 Rust 固定生成，明确告诉模型「不能执行命令、不能读取终端输出」。工具调用、命令提议和审批尚未接入，任何「AI 已执行」的界面文案都是错误的。`ai_cancel_run` 是协作式取消，被取消的 run 不写入 assistant 消息；`session_close` / `session_reconnect` / `hosts_delete` 会删除对话并取消活动 run。
+
+设置页在 real 模式已可用：非秘密配置（provider / baseUrl / model）真实落盘，API Key 只进系统钥匙串、只回读 `apiKeyConfigured`。`baseUrl` 仅接受 http/https，非本机地址必须 HTTPS，且拒绝 URL 内嵌凭据与密钥类查询参数（契约 §6.6）。API Key 输入必须保持非受控 + ref，提交后无论成败清空 DOM 值。不要给模型名编造默认值：缺省即空，由用户填写。
+
+主机页只管理 `HostSummary` / `HostInput` 元数据，不收集密码、口令或私钥内容。real 模式下主机 CRUD 已真实落盘到 `app_data_dir/sshai.db`；mock 模式仍只存内存。`HostSummary.connection` 由活动会话派生（有会话即 `connected` 并带 `sessionId`），成功连接后写回 `lastConnectedAt`。凭据输入与主机指纹挑战只在连接工作区发生：密码 / 私钥口令用非受控输入一次性提交，不进入 store。旧 `AppPrototype.tsx`、`ConnectPanel.tsx`、`TerminalView.tsx` 和 `src/lib/api.ts` 保留为未挂载的迁移参考，不要重新路由到它们。
 
 范围授权复用语义已定稿（契约 v1.1 §9.3）：范围命中不弹原生确认框，但后端必须完成全量复算（能力集合、目标类别、风险上限、会话代际、15 分钟 TTL）。mock 仍不复用范围，因此“范围命中”场景只能在 Rust 侧验收，前端不得据此声称通过。
 

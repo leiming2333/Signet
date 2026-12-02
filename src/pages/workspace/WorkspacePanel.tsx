@@ -4,20 +4,29 @@ import type {
   AiEvent,
   AuditEntry,
   CommandProposal,
+  CredentialInput,
   HostKeyChallenge,
   HostSummary,
   SessionInfo,
 } from "../../bindings";
 import { toErrorView, type ErrorView } from "../../lib/errors";
+import { isCommandDelivered } from "../../lib/runtime/real";
 import type { BackendClient } from "../../lib/runtime/types";
 import type { RuntimeChannel } from "../../lib/runtime/types";
 import ChatPanel, { type ChatEntry } from "../../components/workspace/ChatPanel";
 import TerminalView from "../../components/workspace/TerminalView";
 import ApprovalPanel from "../runtime/ApprovalPanel";
 import MockConfirmationHost from "../runtime/MockConfirmationHost";
+import CredentialDialog from "../../components/hosts/CredentialDialog";
 import type { MockConfirmation } from "../../lib/runtime/mock/confirmation";
 
-type Phase = "connecting" | "challenging" | "connected" | "disconnected" | "failed";
+type Phase =
+  | "connecting"
+  | "challenging"
+  | "needs-credential"
+  | "connected"
+  | "disconnected"
+  | "failed";
 
 let entrySeq = 0;
 const nextId = () => `e${++entrySeq}`;
@@ -49,14 +58,20 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
   const [statusLine, setStatusLine] = useState(`正在连接 ${host.label}…`);
 
   const [challenge, setChallenge] = useState<HostKeyChallenge | null>(null);
+  const [credentialPrompt, setCredentialPrompt] = useState(false);
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [proposals, setProposals] = useState<CommandProposal[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
   const [composer, setComposer] = useState("");
   const [busy, setBusy] = useState(false);
+  /** True while an AI run is streaming; separate from connect/credential work. */
+  const [streaming, setStreaming] = useState(false);
 
   const channelRef = useRef<RuntimeChannel<AiEvent> | null>(null);
+  const runIdRef = useRef<string | null>(null);
+  /** True once the PTY closed: input stays disabled instead of erroring. */
+  const [terminalDead, setTerminalDead] = useState(false);
 
   const pushNotice = useCallback((text: string, tone: "info" | "error" = "info") => {
     setEntries((current) => [...current, { kind: "notice", id: nextId(), tone, text }]);
@@ -65,43 +80,63 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
   // --- session status + terminal lifecycle ----------------------------------
   useEffect(() => {
     let active = true;
-    let stopStatus: (() => void) | null = null;
-    let stopClosed: (() => void) | null = null;
+    const stops: Array<() => void> = [];
 
-    void (async () => {
+    // Each feed is subscribed independently: `session-status` is still
+    // fail-closed (P2), and its rejection must not prevent the PTY lifecycle
+    // subscription that P1d actually delivers.
+    const subscribe = async <T,>(
+      listen: (handler: (payload: T) => void) => Promise<() => void>,
+      handler: (payload: T) => void,
+    ) => {
       try {
-        stopStatus = await client.events.sessionStatus.listen((event) => {
-          if (!active) return;
-          if (event.state === "disconnected" || event.state === "failed") {
-            setPhase("disconnected");
-            setStatusLine("会话已断开。旧提议与旧终端 attachment 已失效，只能手动重连。");
-            setProposals([]);
-            channelRef.current?.dispose();
-            channelRef.current = null;
-          }
-        });
-        if (!active) {
-          stopStatus?.();
-          return;
-        }
-        stopClosed = await client.events.terminalClosed.listen((event) => {
-          if (!active) return;
-          if (event.reason === "ackTimeout" || event.reason === "backendError") {
-            pushNotice(`终端已关闭（${event.reason}）。不会自动重连。`, "error");
-          }
-        });
-        if (!active) {
-          stopClosed?.();
-        }
+        const stop = await listen(handler);
+        if (!active) stop();
+        else stops.push(stop);
       } catch (reason) {
-        if (active) setError(toErrorView(reason));
+        const view = toErrorView(reason);
+        // A missing feed is not a connection failure; P2 adds the producers.
+        if (active && view.code !== "unavailable") setError(view);
       }
-    })();
+    };
+
+    void subscribe(client.events.sessionStatus.listen, (event) => {
+      if (!active) return;
+      if (event.state === "disconnected" || event.state === "failed") {
+        setPhase("disconnected");
+        setStatusLine("会话已断开。旧提议与旧终端 attachment 已失效，只能手动重连。");
+        setProposals([]);
+        setStreaming(false);
+        runIdRef.current = null;
+        channelRef.current?.dispose();
+        channelRef.current = null;
+      }
+    });
+
+    void subscribe(client.events.terminalClosed.listen, (event) => {
+      if (!active) return;
+      setTerminalDead(true);
+      if (event.reason === "connectionLost") {
+        // The transport is gone: no PTY, no approvals, no reuse of the session.
+        setPhase("disconnected");
+        setStatusLine("会话已断开。旧提议与旧终端 attachment 已失效，只能手动重连。");
+        setProposals([]);
+        setStreaming(false);
+        runIdRef.current = null;
+        channelRef.current?.dispose();
+        channelRef.current = null;
+        return;
+      }
+      // `userDetach` is an intentional teardown; `replaced` means reconnect is
+      // already opening a new session. Neither is an error worth a warning.
+      if (event.reason !== "userDetach" && event.reason !== "replaced") {
+        pushNotice(`终端已关闭（${event.reason}）。不会自动重连。`, "error");
+      }
+    });
 
     return () => {
       active = false;
-      stopStatus?.();
-      stopClosed?.();
+      for (const stop of stops) stop();
       channelRef.current?.dispose();
       channelRef.current = null;
     };
@@ -128,9 +163,19 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
       }
       setSession(result.session);
       setPhase("connected");
-      setStatusLine(`已连接 ${result.session.host}:${result.session.port}（mock 会话）。`);
+      setTerminalDead(false);
+      setStatusLine(`已连接 ${result.session.host}:${result.session.port}。`);
     } catch (reason) {
-      setError(toErrorView(reason));
+      const view = toErrorView(reason);
+      // A missing credential is not a failure: it is the next required step.
+      if (view.code === "credentialRequired") {
+        setCredentialPrompt(true);
+        setPhase("needs-credential");
+        setStatusLine("该主机需要一次性凭据，请先输入。");
+        setError(null);
+        return;
+      }
+      setError(view);
       setPhase("failed");
       setStatusLine("连接失败。没有建立会话。");
     }
@@ -140,6 +185,61 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
   useEffect(() => {
     void connect();
   }, [connect]);
+
+  const submitCredential = useCallback(
+    async (credential: CredentialInput) => {
+      setBusy(true);
+      setError(null);
+      try {
+        const status = await client.commands.hostsCredentialsSet(host.hostId, credential, false);
+        if (!status.configured) {
+          setError({
+            title: "凭据未被接受",
+            recovery: "后端没有保存该凭据，请重试。",
+            code: "credentialInvalid",
+            retryable: false,
+            field: null,
+            retryAfterMs: null,
+          });
+          return false;
+        }
+        setCredentialPrompt(false);
+        // Retry the connection now that a credential exists.
+        setPhase("connecting");
+        setStatusLine(`正在连接 ${host.label}…`);
+        try {
+          const result = await client.commands.sessionConnect(host.hostId);
+          if (result.status === "hostKeyChallenge") {
+            setChallenge(result.challenge);
+            setPhase("challenging");
+            setStatusLine("该主机尚未被信任。核对指纹后由你决定，不会自动保存。");
+            return true;
+          }
+          if (result.status === "connected") {
+            setSession(result.session);
+            setPhase("connected");
+            setTerminalDead(false);
+            setStatusLine(`已连接 ${result.session.host}:${result.session.port}。`);
+            return true;
+          }
+          setPhase("failed");
+          setStatusLine("已拒绝该主机的密钥。没有建立会话。");
+          return true;
+        } catch (reason) {
+          setError(toErrorView(reason));
+          setPhase("failed");
+          setStatusLine("认证失败或连接中断。没有建立会话。");
+          return true;
+        }
+      } catch (reason) {
+        setError(toErrorView(reason));
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client, host],
+  );
 
   const resolveChallenge = useCallback(
     async (decision: "trustAndSave" | "reject") => {
@@ -153,6 +253,7 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
         if (result.status === "connected") {
           setSession(result.session);
           setPhase("connected");
+          setTerminalDead(false);
           setStatusLine("已信任该指纹并建立会话（mock）。");
           return;
         }
@@ -171,12 +272,19 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
   );
 
   // --- AI run --------------------------------------------------------------
+  const finishRun = useCallback(() => {
+    setStreaming(false);
+    runIdRef.current = null;
+    channelRef.current?.dispose();
+    channelRef.current = null;
+  }, []);
+
   const send = useCallback(async () => {
-    if (!session || busy) return;
+    if (!session || busy || streaming) return;
     const text = composer.trim();
     if (!text) return;
     setComposer("");
-    setBusy(true);
+    setStreaming(true);
     setError(null);
 
     setEntries((current) => [...current, { kind: "message", id: nextId(), role: "user", text }]);
@@ -194,6 +302,25 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
           return;
         }
         streamed += event.text;
+        const id = assistantId;
+        const body = streamed;
+        setEntries((current) =>
+          current.map((entry) =>
+            entry.kind === "message" && entry.id === id ? { ...entry, text: body } : entry,
+          ),
+        );
+        return;
+      }
+
+      if (event.type === "assistantMessage") {
+        // Authoritative full text: corrects whatever the deltas accumulated.
+        streamed = event.text;
+        if (!assistantId) {
+          assistantId = nextId();
+          const id = assistantId;
+          setEntries((current) => [...current, { kind: "message", id, role: "assistant", text: streamed }]);
+          return;
+        }
         const id = assistantId;
         const body = streamed;
         setEntries((current) =>
@@ -249,30 +376,49 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
         return;
       }
 
-      if (event.type === "runFinished" && event.status !== "completed" && event.error) {
-        pushNotice(`本轮结束：${event.error.message}`, "error");
+      if (event.type === "runFinished") {
+        if (event.status === "failed" && event.error) {
+          pushNotice(`本轮结束：${event.error.message}`, "error");
+        } else if (event.status === "cancelled") {
+          pushNotice("本轮已取消，未产生新的执行提议。", "info");
+        }
+        finishRun();
       }
     });
 
     channelRef.current = channel;
     try {
-      await client.commands.aiSendMessage(session.sessionId, text, channel);
+      const handle = await client.commands.aiSendMessage(session.sessionId, text, channel);
+      runIdRef.current = handle.runId;
       const latest = await client.commands.auditList({ sessionId: session.sessionId, limit: 20 });
       setAudit(latest.entries);
     } catch (reason) {
       setError(toErrorView(reason));
       pushNotice("本轮请求失败。前端不会自动重试。", "error");
-      channel.dispose();
-    } finally {
-      channelRef.current = null;
-      setBusy(false);
+      finishRun();
     }
-  }, [client, session, busy, composer, pushNotice]);
+  }, [client, session, busy, streaming, composer, pushNotice, finishRun]);
+
+  /** Stops the active run. The backend still emits the single `runFinished`. */
+  const cancelRun = useCallback(async () => {
+    const runId = runIdRef.current;
+    if (!runId) return;
+    try {
+      await client.commands.aiCancelRun(runId);
+    } catch (reason) {
+      const view = toErrorView(reason);
+      // Already finished: release the composer instead of showing an error.
+      if (view.code === "runNotFound") finishRun();
+      else setError(view);
+    }
+  }, [client, finishRun]);
 
   const disconnect = useCallback(async () => {
     if (!session) return;
     channelRef.current?.dispose();
     channelRef.current = null;
+    runIdRef.current = null;
+    setStreaming(false);
     await client.commands.sessionClose(session.sessionId).catch(() => {});
     setSession(null);
     setProposals([]);
@@ -283,11 +429,15 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
     if (!session) return;
     setBusy(true);
     setError(null);
+    setStatusLine("正在重连…");
     try {
       const fresh = await client.commands.sessionReconnect(session.sessionId);
       setSession(fresh);
       setProposals([]);
       setEntries([]);
+      setTerminalDead(false);
+      runIdRef.current = null;
+      setStreaming(false);
       setPhase("connected");
       setStatusLine("已创建新会话。旧会话、旧提议和旧授权范围全部作废。");
     } catch (reason) {
@@ -299,6 +449,9 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
     }
   }, [client, session]);
 
+  // Mock ships a working terminal channel, and real mode has one since P1d.
+  const terminalAvailable = client.mode === "mock" || isCommandDelivered("terminalAttach");
+
   if (phase !== "connected" || !session) {
     return (
       <section className="workspace-connect" aria-busy={busy || phase === "connecting"}>
@@ -309,6 +462,27 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
         </div>
         <h1>{challenge ? "确认主机指纹" : host.label}</h1>
         <p role="status">{statusLine}</p>
+
+        {/*
+          The credential prompt belongs on the connect screen, not after the
+          connected early-return below: without a secret the panel never reaches
+          the connected branch, so a prompt rendered further down would be dead.
+        */}
+        {credentialPrompt && (
+          <CredentialDialog
+            hostLabel={host.label}
+            authKind={host.authKind}
+            busy={busy}
+            error={error}
+            onSubmit={submitCredential}
+            onCancel={() => {
+              setCredentialPrompt(false);
+              setPhase("failed");
+              setStatusLine("已取消输入凭据，没有建立会话。");
+            }}
+          />
+        )}
+
         {error && (
           <div className="alert error" role="alert">
             <strong>{error.title}</strong>
@@ -377,30 +551,66 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
 
   return (
     <>
+      {/*
+        The connected view needs its own error surface: a failed terminal attach
+        or a rejected write would otherwise be invisible in real mode, where
+        there is no mock banner explaining the state.
+      */}
+      {error && (
+        <div className="alert error workspace-alert" role="alert">
+          <strong>{error.title}</strong>
+          <p>{error.recovery}</p>
+        </div>
+      )}
       <main className="workspace-body">
         <section className="workspace-pane workspace-pane-terminal">
           <header className="pane-head">
             <h2>终端</h2>
             <div className="pane-head-actions">
-              <span className="pane-hint">人工输入 · mock 不执行命令</span>
+              <span className="pane-hint">
+                {terminalDead ? "终端已关闭 · 不自动重连" : "人工输入 · AI 不经过此通道"}
+              </span>
               <button type="button" className="ghost-button small" onClick={() => void disconnect()}>
                 断开
               </button>
             </div>
           </header>
-          <TerminalView
-            client={client}
-            sessionId={session.sessionId}
-            disabled={busy}
-            onDetached={() => setPhase("disconnected")}
-            onError={(reason) => setError(toErrorView(reason))}
-          />
+          {/*
+            Real mode has a PTY channel since P1d; mock always had one. The
+            placeholder remains for any runtime where attach is not delivered, so
+            a missing capability shows an explanation instead of a blank pane.
+          */}
+          {terminalAvailable ? (
+            <TerminalView
+              client={client}
+              sessionId={session.sessionId}
+              disabled={busy || terminalDead}
+              onDetached={() => setPhase("disconnected")}
+              onError={(reason) => setError(toErrorView(reason))}
+            />
+          ) : (
+            <div className="pane-placeholder" role="status">
+              <h3>终端尚未接入</h3>
+              <p>
+                SSH 会话已经建立，但当前运行时没有交付 PTY 通道，这里不会显示
+                伪造的终端输出。
+              </p>
+              <p className="pane-placeholder-note">
+                会话 ID：<code>{session.sessionId.slice(0, 8)}…</code> · 主机{" "}
+                <code>
+                  {session.username}@{session.host}:{session.port}
+                </code>
+              </p>
+            </div>
+          )}
         </section>
 
         <section className="workspace-pane workspace-pane-chat">
           <header className="pane-head">
             <h2>AI 对话</h2>
-            <span className="pane-hint">提议需审批 · 不自动执行</span>
+            <span className="pane-hint">
+              {client.mode === "mock" ? "提议需审批 · 不自动执行" : "仅文本对话 · 工具执行未接入"}
+            </span>
           </header>
 
           <ChatPanel entries={entries} />
@@ -415,14 +625,24 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
             <textarea
               value={composer}
               onChange={(event) => setComposer(event.target.value)}
-              placeholder="描述要诊断的问题（mock 固定场景，不调用真实模型）"
+              placeholder={
+                client.mode === "mock"
+                  ? "描述要诊断的问题（mock 固定场景，不调用真实模型）"
+                  : "描述要诊断的问题；模型只做文字分析，不会执行命令"
+              }
               rows={2}
               maxLength={2000}
-              disabled={busy}
+              disabled={streaming}
             />
-            <button type="submit" className="primary-button" disabled={busy || !composer.trim()}>
-              {busy ? "处理中…" : "发送"}
-            </button>
+            {streaming ? (
+              <button type="button" className="ghost-button" onClick={() => void cancelRun()}>
+                停止
+              </button>
+            ) : (
+              <button type="submit" className="primary-button" disabled={busy || !composer.trim()}>
+                发送
+              </button>
+            )}
           </form>
 
           {proposals.length > 0 && (

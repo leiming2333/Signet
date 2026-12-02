@@ -258,6 +258,22 @@ pub fn update(
     get(connection, host_id)
 }
 
+/// Records a successful connection time.
+///
+/// `updated_at` is deliberately untouched: connecting is not an edit, and the
+/// host list sorts on the label, not on activity.
+pub fn mark_connected(
+    connection: &Connection,
+    host_id: &str,
+    at: &str,
+) -> Result<(), StorageError> {
+    connection.execute(
+        "UPDATE hosts SET last_connected_at = ?2 WHERE host_id = ?1",
+        params![host_id, at],
+    )?;
+    Ok(())
+}
+
 /// Deletes a host. Returns `false` when it was already gone.
 ///
 /// The `hostInUse` check needs live session state, so it belongs to the command
@@ -313,6 +329,21 @@ mod tests {
     fn get_missing_host_returns_none() {
         let connection = open_in_memory().unwrap();
         assert_eq!(get(&connection, "does-not-exist").unwrap(), None);
+    }
+
+    #[test]
+    fn mark_connected_records_the_time_without_touching_updated_at() {
+        let connection = open_in_memory().unwrap();
+        let created = create(&connection, &sample("演示服务器", "demo.example")).unwrap();
+        assert_eq!(created.last_connected_at, None);
+
+        let stamp = "2026-11-27T10:00:00.000Z";
+        mark_connected(&connection, &created.host_id, stamp).unwrap();
+
+        let fetched = get(&connection, &created.host_id).unwrap().unwrap();
+        assert_eq!(fetched.last_connected_at.as_deref(), Some(stamp));
+        // Connecting is not an edit.
+        assert_eq!(fetched.updated_at, created.updated_at);
     }
 
     #[test]

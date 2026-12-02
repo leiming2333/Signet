@@ -17,6 +17,14 @@ export const commands = {
 	sessionsList: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary[]>("sessions_list", undefined, options),
 	sessionConnect: (hostId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionConnectResult>("session_connect", { hostId }, options),
 	sessionResolveHostKey: (challengeId: string, decision: HostKeyDecision, options?: InvokeOptions) => __TAURI_INVOKE<SessionConnectResult>("session_resolve_host_key", { challengeId, decision }, options),
+	/**
+	 *  Reopens the transport for an existing session as a **new** session.
+	 * 
+	 *  Contract §6.3 / §7: the old session and its PTY are retired first, so no
+	 *  authorization, proposal or attachment can be reused. A changed host key is a
+	 *  hard reject (`hostKeyChanged`); an untrusted host cannot be silently trusted
+	 *  by reconnecting.
+	 */
 	sessionReconnect: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionInfo>("session_reconnect", { sessionId }, options),
 	sessionClose: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { sessionId }, options),
 	terminalAttach: (sessionId: string, cols: number, rows: number, output: Channel<ArrayBuffer>, options?: InvokeOptions) => __TAURI_INVOKE<TerminalInfo>("terminal_attach", { sessionId, cols, rows, output }, options),

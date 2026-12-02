@@ -121,6 +121,17 @@ impl CredentialStore {
         self.secrets.contains_key(host_id)
     }
 
+    /// Copies a secret out for a single connect attempt.
+    ///
+    /// The caller receives a `Zeroizing` wrapper, so the copy is wiped when the
+    /// attempt ends. This is the only read path that yields secret bytes; it must
+    /// never be routed into an IPC result or an error message.
+    pub fn copy_secret(&self, host_id: &str) -> Option<Zeroizing<String>> {
+        self.secrets
+            .get(host_id)
+            .map(|(secret, _)| Zeroizing::new(secret.as_str().to_string()))
+    }
+
     /// Removes and zeroizes a host's credential. Returns whether one existed.
     pub fn clear(&mut self, host_id: &str) -> bool {
         self.secrets.remove(host_id).is_some()
@@ -144,6 +155,81 @@ impl CredentialStore {
 /// Upper bound mirrors the command-layer validation so a huge paste cannot be
 /// parked in memory even if the IPC layer is bypassed.
 const MAX_SECRET_CHARS: usize = 4096;
+
+/// LLM API key entry in the OS keychain (`contract.md` §5.5).
+///
+/// The key is never returned to the webview, never logged, and never kept in the
+/// settings table. Only `configured` is exposed.
+const LLM_KEYRING_ACCOUNT: &str = "llm-api-key-v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LlmKeyError {
+    /// The OS keychain is not usable; the caller must fail as
+    /// `credentialStoreUnavailable` instead of pretending the key is stored.
+    Unavailable,
+    /// Empty, whitespace-only, control characters or over the length cap.
+    InvalidLength,
+}
+
+impl std::fmt::Display for LlmKeyError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("LLM key unavailable")
+    }
+}
+
+fn llm_entry() -> Result<keyring::Entry, LlmKeyError> {
+    keyring::Entry::new(crate::audit::keys::KEYRING_SERVICE, LLM_KEYRING_ACCOUNT)
+        .map_err(|_| LlmKeyError::Unavailable)
+}
+
+/// Whether an API key is stored. No bytes leave the keychain.
+pub fn llm_api_key_configured() -> Result<bool, LlmKeyError> {
+    let entry = llm_entry()?;
+    match entry.get_password() {
+        Ok(value) => Ok(!value.is_empty()),
+        Err(keyring::Error::NoEntry) => Ok(false),
+        Err(_) => Err(LlmKeyError::Unavailable),
+    }
+}
+
+/// Reads the stored API key for one provider request.
+///
+/// The caller wraps it in `Zeroizing` and drops it when the request ends. This
+/// is the only path that yields the key; it must never reach an IPC result, an
+/// error message or a log line.
+pub fn llm_api_key() -> Result<Option<Zeroizing<String>>, LlmKeyError> {
+    let entry = llm_entry()?;
+    match entry.get_password() {
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => Ok(Some(Zeroizing::new(value))),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err(LlmKeyError::Unavailable),
+    }
+}
+
+/// Validates and stores one API key.
+pub fn set_llm_api_key(api_key: &str) -> Result<(), LlmKeyError> {
+    let value = api_key.trim();
+    if value.is_empty()
+        || value.chars().count() > MAX_SECRET_CHARS
+        || value.chars().any(|character| character.is_control())
+    {
+        return Err(LlmKeyError::InvalidLength);
+    }
+    llm_entry()?
+        .set_password(value)
+        .map_err(|_| LlmKeyError::Unavailable)
+}
+
+/// Deletes the stored API key. Idempotent.
+pub fn clear_llm_api_key() -> Result<(), LlmKeyError> {
+    match llm_entry()?.delete_credential() {
+        Ok(()) => Ok(()),
+        // Nothing stored: clearing is still a success.
+        Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(LlmKeyError::Unavailable),
+    }
+}
 
 #[cfg(test)]
 mod tests {

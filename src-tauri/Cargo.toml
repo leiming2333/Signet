@@ -36,3 +36,16 @@ specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-serde = "=0.0.15"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 zeroize = "1.9.2"
+# Audit chain (contract.md §10): AES-256-GCM command ciphertext, HMAC chain,
+# HKDF key derivation, master key in the OS keychain.
+aes-gcm = "0.10"
+base64 = "0.22"
+hkdf = "0.12"
+hmac = "0.12"
+keyring = "4"
+regex = "1"
+sha2 = "0.10"
+# LLM streaming (P3): HTTPS with the platform trust store (default `rustls`
+# feature), SSE for OpenAI-compatible endpoints and NDJSON for Ollama.
+reqwest = { version = "0.13", features = ["json", "stream"] }
+futures-util = "0.3"
