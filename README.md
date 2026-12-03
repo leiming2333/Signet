@@ -6,7 +6,7 @@ Tauri 2 + Rust + React 19 的桌面 SSH 工作区。当前仓库已打通真实�
 - Rust 侧 30 个契约命令全部交付：SQLite 主机存储、russh 传输层、PTY 背压、HMAC 审计链、断线检测/重连、设置与钥匙串、LLM 流式对话、多轮工具调用、审批状态机、Rust 原生确认与模型连通性自检
 - AI 只能提议，不能直接执行：每个工具调用都由 Rust 生成提议，经人工审批与系统确认框，再由后端复算、执行并写审计；前端没有执行路径
 
-页面包括 **应用外壳 + 主机元数据页**、**Runtime / Mock 基础模块 + 审批子模块**（独立入口 `/runtime.html`）、**连接后工作区**（主机页点「连接」进入）与**审计页**（只读、哈希链校验）。主机页只管理名称、地址、端口和认证方式，不收集密码、私钥内容或口令。真实模式下主机数据与审计链落盘到本地 SQLite，连接工作区可完成一次性凭据输入、未知主机指纹确认、真实 SSH 会话、真实交互终端与 AI 工具提议的逐项审批；传输断开后进入断线态，可手动重连（密钥变化会被硬拒绝，旧提议与范围授权同时作废）。
+页面包括 **应用外壳 + 主机元数据页**、**Runtime / Mock 基础模块 + 审批子模块**（独立入口 `/runtime.html`）、**连接后工作区**（主机页点「连接」进入）与**审计页**（只读、哈希链校验）。主机页只管理名称、地址、端口和认证方式，不收集密码、私钥内容或口令。真实模式下主机数据与审计链落盘到本地 SQLite，连接工作区可完成凭据输入（默认仅本次，可保存到系统钥匙串）、未知主机指纹确认、真实 SSH 会话、真实交互终端与 AI 工具提议的逐项审批；传输断开后进入断线态，可手动重连（密钥变化会被硬拒绝，旧提议与范围授权同时作废）。
 
 目标行为和安全约束以 `PRD.md`、`contract.md`、`AGENTS.md` 为准。`src/bindings.ts` 是由 tauri-specta 生成的契约文件，不能手改；生成物存在不代表对应 Rust 业务能力已实现。
 
@@ -89,7 +89,7 @@ $env:VITE_BACKEND_MODE = "real"
 pnpm dev
 ```
 
-当前 real 模式 30 个契约命令**全部交付**（`REAL_CONTRACT_READY = true`），数据真实写入 `%APPDATA%\com.sshai.app\sshai.db`（主机元数据、`known_hosts`、`audit_entries` 与 `settings` 表）与同目录的 `audit.head` 锚点，不会自动降级到 mock。real 模式下连接工作区需要输入一次性密码 / 私钥口令，未知主机要核对指纹后才会信任，终端输出是真实 PTY 字节；传输断开后进入断线态并可手动重连，旧提议与范围授权同时作废；审计页显示真实的 connection / proposal / approval / execution 记录并可校验哈希链；设置页的模型配置真实落盘，API Key 只写系统钥匙串、只回读「已配置/未配置」，保存后可点「测试连接」发一次最小自检请求并显示往返耗时与脱敏预览（不写对话或审计）。配置好模型后 AI 面板可流式对话并支持「停止」；模型可以发起工具调用，但每个调用都先变成审批卡片上的提议，点击批准后会弹出 **Rust 原生系统确认框**，确认后才由后端在独立 exec channel 上执行并把脱敏结果回填给模型。高危与严重命令不提供「本对话同类」按钮；批准路径的审计写入失败时不会执行。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
+当前 real 模式 30 个契约命令**全部交付**（`REAL_CONTRACT_READY = true`），数据真实写入 `%APPDATA%\com.sshai.app\sshai.db`（主机元数据、`known_hosts`、`audit_entries` 与 `settings` 表）与同目录的 `audit.head` 锚点，不会自动降级到 mock。real 模式下连接工作区需要输入密码 / 私钥口令（默认只保留在本次进程内，可勾选保存到系统钥匙串），未知主机要核对指纹后才会信任，终端输出是真实 PTY 字节；传输断开后进入断线态并可手动重连，旧提议与范围授权同时作废；审计页显示真实的 connection / proposal / approval / execution 记录并可校验哈希链；设置页的模型配置真实落盘，API Key 只写系统钥匙串、只回读「已配置/未配置」，保存后可点「测试连接」发一次最小自检请求并显示往返耗时与脱敏预览（不写对话或审计）。配置好模型后 AI 面板可流式对话并支持「停止」；模型可以发起工具调用，但每个调用都先变成审批卡片上的提议，点击批准后会弹出 **Rust 原生系统确认框**，确认后才由后端在独立 exec channel 上执行并把脱敏结果回填给模型。高危与严重命令不提供「本对话同类」按钮；批准路径的审计写入失败时不会执行。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
 
 前端验证：
 
@@ -112,7 +112,7 @@ Rust 侧检查（在 `src-tauri/` 下，`AWS_LC_SYS_PREBUILT_NASM=1` 由 `.cargo
 ```bash
 cd src-tauri
 cargo check
-cargo test --lib     # 174 项单元测试
+cargo test --lib     # 179 项单元测试
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo run --bin export_bindings   # 重新生成 src/bindings.ts
@@ -129,7 +129,7 @@ src/
   app.css                 外壳与主机页样式
   bindings.ts             由 tauri-specta 生成，禁止手改
   components/
-    hosts/                主机卡片、主机表单、一次性凭据对话框
+    hosts/                主机卡片、主机表单、凭据对话框
     common/               通用确认对话框、分段控件
     approval/             纯 props 审批卡片与动作按钮
     runtime/              纯 props 模拟确认对话框
@@ -165,7 +165,7 @@ src-tauri/
   src/settings/           LLM 配置校验与持久化（API Key 只进钥匙串）
   src/storage/            hosts / known_hosts / audit_entries / settings 表与 schema 迁移
   src/audit/              审计链：密钥派生、规范化 JSON、脱敏、存储与校验
-  src/credentials/        进程内凭据（Zeroizing，不落盘）
+  src/credentials/        主机凭据：内存（Zeroizing）或系统钥匙串，不回读秘密
 ```
 
 ## 已知边界
@@ -173,7 +173,7 @@ src-tauri/
 - Rust 侧命令面 30 个全部注册并交付：主机存储、SSH 会话、PTY、审计链、设置、AI 文本对话、工具调用、审批与原生确认、模型自检都是真实实现。`REAL_CONTRACT_READY = true`，`DELIVERED_COMMANDS` 与 bindings 命令清单由契约测试锁定一致。
 - 主应用的主机页在 real 模式可用（真实落盘）；连接工作区在 real 模式可建立真实 SSH 会话与真实终端（原始字节直通 xterm，1 MiB 背压窗口）。远端 EOF、ack 超时或 detach 后终端关闭并禁用输入，不自动重连。旧原型文件（`AppPrototype.tsx` / `lib/api.ts` / `ConnectPanel.tsx` / 旧 `TerminalView.tsx`）已删除，裸 `invoke` 扫描没有豁免项。
 - AI 工具调用链路：模型在流式回复里发起工具调用 → 后端策略引擎评估风险与能力标签并生成提议（高危/严重命令不提供范围授权）→ 审批卡片只渲染后端返回的 `allowedDecisions` → 批准后弹 Rust 原生系统确认框（同一时间只允许一个，取消即拒绝）→ 执行前复算提议状态、命令哈希、策略、会话代际与 120 秒窗口 → 独立 exec channel 执行（60 秒超时、64 KiB 输出上限）→ 脱敏结果回填模型。提议、审批、执行启动的审计写入失败都会失败关闭；执行结束审计是 best effort。增量按 30 ms / 2 KiB 合并并脱敏，取消后不写入 assistant 消息。
-- 密码与私钥口令只保存在内存中，不落盘；`persist: true` 仍返回 `credentialStoreUnavailable`。私钥内容永不进入 webview，只传路径与一次性口令。
+- 密码与私钥口令默认只保存在内存中；用户显式勾选「保存到系统钥匙串」后才写入操作系统凭据管理器，可通过 `hosts_credentials_clear` 或删除主机清除。私钥内容永不进入 webview，只传路径与口令。认证失败或钥匙串读取失败时凭据对话框保持打开，可直接覆盖旧值；钥匙串读写失败按 `credentialStoreUnavailable` 失败关闭，不会静默降级并声称已保存。
 - 审计链的**主密钥**在系统钥匙串（Windows 凭据管理器，服务 `com.sshai.app` / 账户 `audit-master-v1`）；钥匙串不可用时审计写入停用、`audit_verify` 返回 `keyAvailable: false`，手工终端仍可用。审计只追加（SQLite 触发器拒绝 UPDATE/DELETE），没有编辑或删除入口。
 - 目前没有 SFTP、端口转发、多标签页；AI 对话不跨会话保存；所有工具（包括只读）都需要人工审批，没有只读自动放行。设置页的「测试连接」只验证连通与可解码输出，不代表模型会按要求回答。
 - 主机密钥的权威存储是应用库的 `known_hosts` 表，信任时 best-effort 追加到用户 `~/.ssh/known_hosts`；变更的密钥会硬拒绝，不提供“忽略并继续”，这是有意的安全选择。

@@ -332,7 +332,11 @@ pub async fn hosts_credentials_set(
         .map_err(|error| match error {
             CredentialError::PersistUnavailable => CommandError::new(
                 ErrorCode::CredentialStoreUnavailable,
-                "系统钥匙串尚未接入，无法持久保存凭据。请改用「仅本次」输入。",
+                "系统钥匙串不可用，无法持久保存凭据。请改用「仅本次」输入。",
+            ),
+            CredentialError::StoreUnavailable => CommandError::new(
+                ErrorCode::CredentialStoreUnavailable,
+                "系统钥匙串不可用，无法更新该主机的已保存凭据。",
             ),
             CredentialError::Mismatch => CommandError::new(
                 ErrorCode::CredentialInvalid,
@@ -547,7 +551,20 @@ fn take_secret(
     host_id: &str,
 ) -> Result<Option<zeroize::Zeroizing<String>>, CommandError> {
     let credentials = credential_lock(state)?;
-    Ok(credentials.copy_secret(host_id))
+    credentials
+        .copy_secret(host_id)
+        .map_err(|error| match error {
+            CredentialError::StoreUnavailable => CommandError::new(
+                ErrorCode::CredentialStoreUnavailable,
+                "系统钥匙串不可用，无法读取已保存的凭据。请重新输入或改用「仅本次」。",
+            ),
+            // `copy_secret` only reports a keychain read failure. Treat any other
+            // variant as unavailable too; the secret itself is never included.
+            _ => CommandError::new(
+                ErrorCode::CredentialStoreUnavailable,
+                "无法读取该主机的凭据，请重新输入。",
+            ),
+        })
 }
 
 /// Completes trust for an observed key and opens the session.
@@ -1770,7 +1787,7 @@ mod tests {
     #[test]
     fn created_host_reports_idle_connection_and_no_credential() {
         let connection = open_in_memory().unwrap();
-        let credentials = CredentialStore::new();
+        let credentials = CredentialStore::memory_only();
         let row = host_store::create(&connection, &sample_input("demo", "demo.example")).unwrap();
         let detail = host_detail(row, &credentials, None);
 
@@ -1784,7 +1801,7 @@ mod tests {
     #[test]
     fn a_live_session_is_reported_as_connected() {
         let connection = open_in_memory().unwrap();
-        let credentials = CredentialStore::new();
+        let credentials = CredentialStore::memory_only();
         let row = host_store::create(&connection, &sample_input("demo", "demo.example")).unwrap();
         let detail = host_detail(row, &credentials, Some("session-1".to_string()));
 
@@ -1797,7 +1814,7 @@ mod tests {
     #[test]
     fn changing_auth_kind_clears_the_stored_credential() {
         let connection = open_in_memory().unwrap();
-        let mut credentials = CredentialStore::new();
+        let mut credentials = CredentialStore::memory_only();
         let row = host_store::create(&connection, &sample_input("demo", "demo.example")).unwrap();
 
         credentials
@@ -1829,7 +1846,7 @@ mod tests {
     #[test]
     fn host_summary_never_carries_key_path_or_created_at() {
         let connection = open_in_memory().unwrap();
-        let credentials = CredentialStore::new();
+        let credentials = CredentialStore::memory_only();
         let mut input = sample_input("demo", "demo.example");
         input.auth_kind = AuthKind::PrivateKey;
         input.key_path = Some("~/.ssh/id_ed25519".to_string());
@@ -1871,7 +1888,7 @@ mod tests {
     #[test]
     fn deleting_a_host_removes_its_credential() {
         let connection = open_in_memory().unwrap();
-        let mut credentials = CredentialStore::new();
+        let mut credentials = CredentialStore::memory_only();
         let row = host_store::create(&connection, &sample_input("demo", "demo.example")).unwrap();
         credentials
             .set(
@@ -1911,7 +1928,7 @@ mod tests {
     #[test]
     fn short_host_id_is_not_found_rather_than_internal() {
         let connection = open_in_memory().unwrap();
-        let credentials = CredentialStore::new();
+        let credentials = CredentialStore::memory_only();
         // Mirrors `hosts_get`: missing row becomes `notFound`, never a panic.
         let row = host_store::get(&connection, "missing").unwrap();
         assert!(row.is_none());

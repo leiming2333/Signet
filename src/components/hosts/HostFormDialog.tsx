@@ -190,7 +190,7 @@ export default function HostFormDialog({ initial, busy, error, onSubmit, onCance
           </label>
         ) : (
           <p className="dialog-note" role="note">
-            密码将在连接时通过一次性凭据输入，不会保存到主机记录。本页面不提供密码输入框。
+            密码将在连接时通过凭据输入，不会保存到主机记录；默认仅本次，可显式选择保存到系统钥匙串。本页面不提供密码输入框。
           </p>
         )}
 

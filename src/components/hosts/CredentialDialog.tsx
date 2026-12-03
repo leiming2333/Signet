@@ -8,20 +8,20 @@ type Props = {
   authKind: AuthKind;
   busy: boolean;
   error: ErrorView | null;
-  /** Submits a one-shot credential. Returning false keeps the dialog open. */
-  onSubmit: (credential: CredentialInput) => Promise<boolean>;
+  /** Submits the credential and whether to persist it. False keeps the dialog open. */
+  onSubmit: (credential: CredentialInput, persist: boolean) => Promise<boolean>;
   onCancel: () => void;
 };
 
 /**
- * One-shot credential prompt.
+ * Credential prompt (memory by default, explicit keychain opt-in).
  *
  * Security requirements this component enforces (AGENTS.md §4 rule 2/3):
  * - the secret lives in a **ref + uncontrolled input**, never in React state;
  * - the DOM value and the ref are cleared on submit, cancel and unmount;
  * - the private key **file content** is never requested: only a passphrase for
  *   an existing key path, or a password;
- * - nothing is written to storage, and the value is not logged.
+ * - nothing is written to webview storage, and the value is not logged.
  */
 export default function CredentialDialog({
   hostLabel,
@@ -35,6 +35,8 @@ export default function CredentialDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [showValue, setShowValue] = useState(false);
+  // A non-secret preference; the secret itself stays in the ref below.
+  const [persist, setPersist] = useState(false);
 
   const clearSecret = () => {
     if (inputRef.current) inputRef.current.value = "";
@@ -58,7 +60,7 @@ export default function CredentialDialog({
         ? { type: "password", password: value }
         : { type: "privateKeyPassphrase", passphrase: value };
 
-    const ok = await onSubmit(credential);
+    const ok = await onSubmit(credential, persist);
     // Clear regardless of outcome: a failed attempt must not keep the secret in
     // the DOM for a retry with different material.
     clearSecret();
@@ -92,12 +94,12 @@ export default function CredentialDialog({
         }}
       >
         <header className="dialog-header">
-          <p className="dialog-eyebrow">一次性凭据</p>
+          <p className="dialog-eyebrow">连接凭据</p>
           <h2 id={titleId}>连接 {hostLabel}</h2>
           <p className="dialog-description">
             {authKind === "password"
-              ? "输入该主机的登录密码。凭据只保留在本次进程的内存中，不写入磁盘。"
-              : "输入私钥口令。私钥文件本身始终留在磁盘上，内容不会进入界面或网络之外的应用层。"}
+              ? "输入该主机的登录密码。默认只保留在本次进程的内存中；可勾选下方选项保存到系统钥匙串。"
+              : "输入私钥口令。默认只保留在本次进程的内存中；可勾选下方选项保存到系统钥匙串。私钥文件本身始终留在磁盘上，内容不会进入界面或网络之外的应用层。"}
           </p>
         </header>
 
@@ -116,7 +118,7 @@ export default function CredentialDialog({
             disabled={busy}
           />
           <small className="field-hint">
-            提交后输入框立即清空。SSHAI 不会回读、显示或保存这个值。
+            提交后输入框立即清空。SSHAI 不会回读或在界面中显示这个值。
           </small>
         </label>
 
@@ -130,6 +132,16 @@ export default function CredentialDialog({
           <span>显示输入内容</span>
         </label>
 
+        <label className="checkbox-row">
+          <input
+            type="checkbox"
+            checked={persist}
+            onChange={(event) => setPersist(event.target.checked)}
+            disabled={busy}
+          />
+          <span>保存到系统钥匙串（重启后继续使用）</span>
+        </label>
+
         {error && (
           <div className="alert error" role="alert">
             <strong>{error.title}</strong>
@@ -139,7 +151,7 @@ export default function CredentialDialog({
         )}
 
         <p className="dialog-note" role="note">
-          持久保存到系统钥匙串尚未实现，因此本阶段所有凭据都只在本次运行内有效。
+          持久凭据只写入系统钥匙串，不会写入应用数据库；删除主机时会尝试一并清除。
         </p>
 
         <footer className="dialog-footer">

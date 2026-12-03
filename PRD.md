@@ -326,7 +326,7 @@ AI 执行有审批，人的终端输入没有。这是 SSH 客户端的设计前
 - 断线重连：断线横幅出现；重连后新 session；旧范围和待决提议失效。
 - Mock 全流程：新增主机、连接、AI 提议、审批、审计。
 - 审计只读：没有编辑或删除控件；断链场景显示警告。
-- 秘密不落盘：凭据输入提交后清空；storage 和 console 没有终端、AI 或秘密内容。
+- 秘密不进入 webview 持久存储：凭据输入提交后清空；localStorage / sessionStorage / IndexedDB / cookie、URL、日志和 console 没有终端、AI 或秘密内容。显式选择持久化时，秘密只写系统钥匙串，不写 SQLite 或应用文件。
 - 终端背压：1 MiB 输出不丢字节；ack 累计正确；超时关闭。
 - AI 流顺序：重复和乱序 seq 被忽略；runFinished 只出现一次。
 - 契约清单：bindings、mock、Rust 命令名一致；没有裸 `invoke`。

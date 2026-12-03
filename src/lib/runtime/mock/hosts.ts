@@ -141,10 +141,9 @@ export function createHosts(options: {
           ? (typeof credential.password === "string" ? credential.password.length : 0)
           : (typeof credential.passphrase === "string" ? credential.passphrase.length : 0);
         if (length < 1 || length > 4096) throw commandError("credentialInvalid");
-        // P1 only has memory credentials. Even mock cannot claim a keychain
-        // write until that backend is delivered (contract §14.2).
-        if (persist) throw commandError("credentialStoreUnavailable", true);
-        record.credential = { configured: true, persisted: false };
+        // Mock never connects, so it cannot use the secret. Record only the
+        // contract-visible flags: persisting is simulated, the value is dropped.
+        record.credential = { configured: true, persisted: persist };
         return clone(record.credential);
       },
       hostsCredentialsStatus: async (hostId: string) => clone(get(hostId).credential),

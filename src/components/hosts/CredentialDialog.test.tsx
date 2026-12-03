@@ -48,10 +48,37 @@ describe("CredentialDialog", () => {
     await user.type(input, "secret-fixture");
     await user.click(screen.getByRole("button", { name: "连接" }));
 
-    // The submitted payload carries the secret...
-    expect(onSubmit).toHaveBeenCalledWith({ type: "password", password: "secret-fixture" });
+    // The submitted payload carries the secret; persistence defaults to off...
+    expect(onSubmit).toHaveBeenCalledWith(
+      { type: "password", password: "secret-fixture" },
+      false,
+    );
     // ...but the DOM no longer holds it.
     await waitFor(() => expect(input.value).toBe(""));
+  });
+
+  it("forwards the explicit keychain opt-in without touching the secret state", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn().mockResolvedValue(true);
+    render(
+      <CredentialDialog
+        hostLabel="demo"
+        authKind="password"
+        busy={false}
+        error={null}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    await user.type(screen.getByLabelText("密码"), "secret-fixture");
+    await user.click(screen.getByRole("checkbox", { name: /系统钥匙串/ }));
+    await user.click(screen.getByRole("button", { name: "连接" }));
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      { type: "password", password: "secret-fixture" },
+      true,
+    );
   });
 
   it("clears the input even when the submit fails", async () => {

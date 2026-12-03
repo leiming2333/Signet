@@ -278,9 +278,9 @@ type CommandError = {
 | `hosts_credentials_status` | `hostId` | `CredentialStatus` | `notFound` | P1 |
 | `hosts_credentials_clear` | `hostId` | `void` | `notFound` | P1 |
 | `sessions_list` | — | `SessionSummary[]` | `internal` | P1 |
-| `session_connect` | `hostId` | `SessionConnectResult` | `credentialRequired`, `credentialInvalid`, `authFailed`, `hostUnreachable`, `timeout` | P1 |
-| `session_resolve_host_key` | `challengeId`, `decision` | `SessionConnectResult` | `challengeExpired`, `challengeNotFound`, `decisionNotAllowed`, `authFailed`, `hostUnreachable` | P1 |
-| `session_reconnect` | `sessionId` | `SessionInfo` | `notFound`, `credentialRequired`, `authFailed`, `hostKeyChanged`, `reconnectFailed` | P2 |
+| `session_connect` | `hostId` | `SessionConnectResult` | `credentialRequired`, `credentialInvalid`, `credentialStoreUnavailable`, `authFailed`, `hostUnreachable`, `timeout` | P1 |
+| `session_resolve_host_key` | `challengeId`, `decision` | `SessionConnectResult` | `challengeExpired`, `challengeNotFound`, `decisionNotAllowed`, `credentialStoreUnavailable`, `authFailed`, `hostUnreachable` | P1 |
+| `session_reconnect` | `sessionId` | `SessionInfo` | `notFound`, `credentialRequired`, `credentialStoreUnavailable`, `authFailed`, `hostKeyChanged`, `reconnectFailed` | P2 |
 | `session_close` | `sessionId` | `void` | — | P1 |
 | `terminal_attach` | `sessionId`, `cols`, `rows`, `output` | `TerminalInfo` | `notConnected`, `terminalAlreadyAttached`, `ptyUnavailable` | P1 |
 | `terminal_write` | `sessionId`, `data` | `void` | `invalidArgument`, `terminalNotAttached` | P1 |
@@ -589,7 +589,7 @@ proposalCreated(pending) + proposal 审计
 | 命令注册与错误模型 | 30 命令全部注册并交付；42 码闭集 + `retryable` 派生 | 完成 |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
 | PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
-| 主机 CRUD、凭据内存后端 | P1b 完成：8 个 `hosts_*` 命令接 SQLite + 内存凭据；`connection` 由活动会话派生，`lastConnectedAt` 在成功连接后写回 | 完成 |
+| 主机 CRUD、凭据 | P1b 完成主机 CRUD 与 SQLite 持久化；凭据默认只放内存，用户显式选择 `persist: true` 时写入系统钥匙串。`CredentialStatus.persisted` 如实反映，读取失败返回 `credentialStoreUnavailable`，不静默降级。修改认证方式/私钥路径、清除凭据和删除主机会尝试移除钥匙串条目 | 完成 |
 | 会话列表、重连 | P2b 完成：`session_reconnect` 先退役旧会话与 PTY，再以钉死指纹重连；密钥变化硬拒绝。`session-status` 事件已交付（连接/断开/关闭/重连/失败），传输断开由后台观察 `Handle::is_closed` 检测。重连、关闭和断线都会清除审批提议与范围授权 | 完成 |
 | AI 对话、流式、工具调用 | P3 完成：文本对话 + 多轮工具调用。`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON 与 OpenAI 兼容 SSE），工具调用串行、每轮提议都需审批，执行走独立 SSH exec channel；`seq` 连续、`runFinished` 唯一 | 完成 |
 | 审批、Rust 原生确认 | P3 完成：`ApprovalService` 状态机、120 秒 TTL、15 分钟范围授权、幂等决策、`claim_audit` 去重、`recheck_execution` 复算；`rfd` 系统确认框，同一时间只允许一个；批准审计失败时失败关闭 | 完成 |
@@ -772,7 +772,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 3) 提交 dummy API Key → 状态变「已配置」，输入框立即清空；
 4) 「清除已保存密钥」→ 回到「未配置」。
 
-未完成：LLM 实际调用与连通性测试（P3）、`persist` 型主机凭据（钥匙串）仍返回 `credentialStoreUnavailable`、设置页不显示 `policyVersion` 与 `auditKeyStatus` 的只读状态（后端已提供，前端未渲染）。
+未完成：LLM 实际调用与连通性测试（P3）、设置页不显示 `policyVersion` 与 `auditKeyStatus` 的只读状态（后端已提供，前端未渲染）。
 
 ### 14.13 P3 AI 流式对话（2026-11-29）
 
@@ -858,6 +858,20 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 验证：`cargo test --lib` 174 项（新增 probe 成功、超长回复截断、401 映射三个用例）、`pnpm test` 18 文件 / 118 项（新增测试成功、providerUnavailable、未保存阻止自检三个用例）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；重复运行 `export_bindings` 后 `src/bindings.ts` 哈希不变。
 
 未完成/风险：自检不会验证模型是否真的按提示回复（只看连通与可解码输出），也不覆盖 OpenAI 兼容的远端 TLS 场景；预览仍是模型原文，已脱敏但可能包含与用户问题无关的内容；`replyPreview` 为空时前端显示占位说明，不视为失败。
+
+### 14.18 主机凭据系统钥匙串（2026-12-03）
+
+`hosts_credentials_set` 的 `persist: true` 从失败关闭变为真实持久化。没有新增 command、event、错误码或类型字段；`export_bindings` 无 diff。API Key 与审计主密钥继续使用同一钥匙串服务下的不同账户。
+
+- **存储分层**：`CredentialStore` 同时支持内存与钥匙串。`persist: false`（默认）只写入进程内 `Zeroizing<String>`；`persist: true` 写入系统钥匙串并删除内存副本，`CredentialStatus.persisted` 为 `true`。钥匙串账户名为 `host-credential-v1-{hostId}`，服务名 `com.sshai.app`；hostId 是 UUID，不是秘密。
+- **读取边界**：`status` 先看内存再看钥匙串，但只返回布尔值；`copy_secret` 是唯一返回秘密字节的路径，返回值用 `Zeroizing` 包裹，只用于一次连接尝试，绝不进入 IPC、错误、日志或事件。钥匙串读取失败时 `status` 退化为未配置，连接路径返回 `credentialStoreUnavailable`；前端工作区会把该错误当作凭据提示，允许改用「仅本次」。
+- **失效联动**：修改 `authKind` 或 `keyPath`、`hosts_credentials_clear`、`hosts_delete` 都会尝试删除钥匙串条目；删除是 best effort，钥匙串后端不可用时内存值仍会清除，但无法保证已落盘的条目同时消失。删除主机后 hostId 不会复用，遗留条目无法再被应用读取。
+- **前端**：凭据对话框增加默认未勾选的「保存到系统钥匙串」复选框；它只保存非秘密偏好，秘密仍只存在于 `ref` + 非受控输入。提交后无论成败都清空 DOM 值与 ref。认证失败或钥匙串读取失败时对话框保持打开，用户可直接覆盖旧凭据；不会让用户反复重试同一个错误秘密。mock 不保存秘密，只按 `persist` 返回 `configured` / `persisted` 布尔值。
+- **错误语义**：`credentialStoreUnavailable` 现在表示真实的钥匙串读写失败，不再表示功能未实现；恢复方式是改用「仅本次」内存凭据，或在系统凭据管理器恢复后重试。
+
+验证：`cargo test --lib` 179 项（含 16 项凭据单测：持久化重启、写入/读取失败、内存覆盖持久值、清除、`Debug` 不含秘密）、`pnpm test` 19 文件 / 121 项（含 mock 持久标志、对话框勾选透传、认证失败后保持凭据提示、提交后清空 DOM）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` 无 diff。真实桌面验收待人工执行：勾选持久化后连接成功 → 退出并重启应用 → 主机显示「已保存到系统钥匙串」→ 直接连接无需再次输入 → 取消勾选并输入新值 → 重启后不再使用旧持久值 → 删除主机后重启，凭据不再出现。
+
+未完成/风险：钥匙串删除失败不会阻断主机删除或认证方式修改（避免钥匙串故障让主机无法管理），因此极端情况下可能留下应用不再读取的孤立条目；没有“列出/清除全部已保存主机凭据”的维护入口；`hosts_list` 会为每个主机读取一次钥匙串状态，钥匙串服务异常时会退化为未配置。持久化发生在认证成功之前，输错凭据会先写入钥匙串；前端在认证失败后保持对话框以便覆盖，但若用户直接退出应用，错误值会留到下次启动。
 
 
 

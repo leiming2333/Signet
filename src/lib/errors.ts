@@ -12,7 +12,7 @@ const copy = {
   cancelled: { title: "操作已取消", recovery: "可以返回并重新发起操作。" },
   challengeExpired: { title: "主机指纹确认已过期", recovery: "重新连接，获取新的指纹确认请求。" },
   challengeNotFound: { title: "主机指纹确认已失效", recovery: "不要复用旧请求，请重新连接。" },
-  credentialRequired: { title: "需要连接凭据", recovery: "重新输入一次性密码或私钥口令。" },
+  credentialRequired: { title: "需要连接凭据", recovery: "输入密码或私钥口令；可显式选择仅在内存中使用。" },
   credentialInvalid: { title: "凭据格式不符合要求", recovery: "检查认证方式并重新输入凭据。" },
   credentialStoreUnavailable: { title: "系统钥匙串不可用", recovery: "稍后重试，或显式选择仅在内存中使用。" },
   authFailed: { title: "SSH 认证失败", recovery: "核对用户名和认证方式，重新输入凭据。" },

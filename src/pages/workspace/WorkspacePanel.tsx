@@ -169,12 +169,26 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
       setStatusLine(`已连接 ${result.session.host}:${result.session.port}。`);
     } catch (reason) {
       const view = toErrorView(reason);
-      // A missing credential is not a failure: it is the next required step.
-      if (view.code === "credentialRequired") {
+      // A missing or unreadable credential is not a dead end: it is the next
+      // required step. `credentialStoreUnavailable` means a saved keychain entry
+      // could not be read, so offer the same prompt and let the user choose
+      // memory-only instead. `authFailed` reopens the prompt so a wrong saved
+      // password can be overwritten instead of being retried forever.
+      if (
+        view.code === "credentialRequired" ||
+        view.code === "credentialStoreUnavailable" ||
+        view.code === "authFailed"
+      ) {
         setCredentialPrompt(true);
         setPhase("needs-credential");
-        setStatusLine("该主机需要一次性凭据，请先输入。");
-        setError(null);
+        setStatusLine(
+          view.code === "credentialRequired"
+            ? "该主机需要连接凭据，请先输入。"
+            : view.code === "credentialStoreUnavailable"
+              ? "系统钥匙串不可用，无法读取已保存的凭据。请重新输入；可选择仅本次。"
+              : "认证失败。请检查密码或私钥口令后重新输入。",
+        );
+        setError(view.code === "credentialRequired" ? null : view);
         return;
       }
       setError(view);
@@ -189,11 +203,11 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
   }, [connect]);
 
   const submitCredential = useCallback(
-    async (credential: CredentialInput) => {
+    async (credential: CredentialInput, persist: boolean) => {
       setBusy(true);
       setError(null);
       try {
-        const status = await client.commands.hostsCredentialsSet(host.hostId, credential, false);
+        const status = await client.commands.hostsCredentialsSet(host.hostId, credential, persist);
         if (!status.configured) {
           setError({
             title: "凭据未被接受",
@@ -205,30 +219,48 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
           });
           return false;
         }
-        setCredentialPrompt(false);
-        // Retry the connection now that a credential exists.
+        // Retry the connection now that a credential exists. The dialog stays
+        // mounted (busy) until the attempt resolves, so a rejected secret can be
+        // re-entered without unmount/remount and a lost error message.
         setPhase("connecting");
         setStatusLine(`正在连接 ${host.label}…`);
         try {
           const result = await client.commands.sessionConnect(host.hostId);
           if (result.status === "hostKeyChallenge") {
+            setCredentialPrompt(false);
             setChallenge(result.challenge);
             setPhase("challenging");
             setStatusLine("该主机尚未被信任。核对指纹后由你决定，不会自动保存。");
             return true;
           }
           if (result.status === "connected") {
+            setCredentialPrompt(false);
             setSession(result.session);
             setPhase("connected");
             setTerminalDead(false);
             setStatusLine(`已连接 ${result.session.host}:${result.session.port}。`);
             return true;
           }
+          setCredentialPrompt(false);
           setPhase("failed");
           setStatusLine("已拒绝该主机的密钥。没有建立会话。");
           return true;
         } catch (reason) {
-          setError(toErrorView(reason));
+          const view = toErrorView(reason);
+          setError(view);
+          // A rejected credential must not leave the user stuck with the same
+          // secret: keep the prompt open so the next attempt overwrites it.
+          if (view.code === "authFailed" || view.code === "credentialStoreUnavailable") {
+            setCredentialPrompt(true);
+            setPhase("needs-credential");
+            setStatusLine(
+              view.code === "authFailed"
+                ? "认证失败。请检查密码或私钥口令后重试。"
+                : "系统钥匙串不可用。请重新输入凭据，或取消勾选「保存到系统钥匙串」。",
+            );
+            return false;
+          }
+          setCredentialPrompt(false);
           setPhase("failed");
           setStatusLine("认证失败或连接中断。没有建立会话。");
           return true;
@@ -262,8 +294,17 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
         setPhase("failed");
         setStatusLine("已取消。没有保存主机指纹，也没有建立会话。");
       } catch (reason) {
-        setError(toErrorView(reason));
+        const view = toErrorView(reason);
+        setError(view);
         setChallenge(null);
+        if (view.code === "authFailed") {
+          // Trust is only recorded after a successful login, so the next
+          // attempt will ask for the fingerprint again.
+          setCredentialPrompt(true);
+          setPhase("needs-credential");
+          setStatusLine("认证失败。主机尚未被信任；输入新凭据后需要再次确认指纹。");
+          return;
+        }
         setPhase("failed");
         setStatusLine("挑战处理失败，未建立会话。");
       } finally {

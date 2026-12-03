@@ -18,8 +18,10 @@ describe("runtime secret and output boundaries", () => {
     vi.stubGlobal("indexedDB", indexed);
     const secret = "test-secret-never-retain";
     const host = await runtime.client.commands.hostsCreate({ label: "密码测试", host: "password.example", port: 22, username: "tester", authKind: "password", keyPath: null });
-    await expect(runtime.client.commands.hostsCredentialsSet(host.hostId, { type: "password", password: secret }, true)).rejects.toMatchObject({ code: "credentialStoreUnavailable" });
-    expect(await runtime.client.commands.hostsCredentialsStatus(host.hostId)).toEqual({ configured: false, persisted: false });
+    await runtime.client.commands.hostsCredentialsSet(host.hostId, { type: "password", password: secret }, true);
+    // Only booleans are retained; the mock cannot connect, so it never needs
+    // the secret again after the call returns.
+    expect(await runtime.client.commands.hostsCredentialsStatus(host.hostId)).toEqual({ configured: true, persisted: true });
     await runtime.client.commands.hostsCredentialsSet(host.hostId, { type: "password", password: secret }, false);
     expect(await runtime.client.commands.hostsCredentialsStatus(host.hostId)).toEqual({ configured: true, persisted: false });
     await runtime.client.commands.settingsSetApiKey(secret);
