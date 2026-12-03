@@ -10,10 +10,12 @@
 //! crate by tauri-specta and must never be edited by hand.
 
 mod ai;
+mod approval;
 mod audit;
 mod commands;
 mod credentials;
 mod error;
+mod policy;
 mod settings;
 mod ssh;
 mod storage;
@@ -44,16 +46,20 @@ pub struct AppState {
     /// Handle used to emit contract events (for example `terminal-closed`) from
     /// background tasks that do not receive a Tauri `Command` context.
     pub app: tauri::AppHandle,
-    pub database: Mutex<Connection>,
+    /// Shared with AI run tasks so they can write fail-closed audit rows and
+    /// re-check the live session before executing an approved proposal.
+    pub database: Arc<Mutex<Connection>>,
     pub credentials: Mutex<CredentialStore>,
     /// Live SSH sessions, pending host-key challenges and PTY attachments.
-    pub sessions: Mutex<SessionRegistry>,
+    pub sessions: Arc<Mutex<SessionRegistry>>,
     /// In-memory AI conversations, one per session. Shared with background run
     /// tasks, which outlive the command that started them.
     pub ai: Arc<ai::AiService>,
+    /// Proposals, native confirmation and conversation-scope grants.
+    pub approvals: Arc<approval::ApprovalService>,
     /// Derived audit keys. `None` when the OS keychain is unusable; audit writes
     /// are then disabled instead of fabricating an ephemeral key.
-    pub audit_keys: Option<audit::AuditKeys>,
+    pub audit_keys: Option<Arc<audit::AuditKeys>>,
     /// Directory holding the `audit.head` anchor file.
     pub audit_dir: std::path::PathBuf,
 }
@@ -92,11 +98,14 @@ impl AppState {
 
         Ok(Self {
             app: app.clone(),
-            database: Mutex::new(connection),
+            database: Arc::new(Mutex::new(connection)),
             credentials: Mutex::new(CredentialStore::new()),
-            sessions: Mutex::new(SessionRegistry::new()),
+            sessions: Arc::new(Mutex::new(SessionRegistry::new())),
             ai: Arc::new(ai::AiService::new()),
-            audit_keys,
+            approvals: Arc::new(approval::ApprovalService::new(Arc::new(
+                approval::native::RfdConfirmer,
+            ))),
+            audit_keys: audit_keys.map(Arc::new),
             audit_dir: directory,
         })
     }
@@ -110,7 +119,7 @@ impl AppState {
 fn specta_builder() -> Builder<tauri::Wry> {
     debug_assert_eq!(
         commands::ALL_COMMANDS.len(),
-        29,
+        30,
         "IPC surface drifted from contract.md §6.1"
     );
 
@@ -145,6 +154,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings_update_llm,
             commands::settings_set_api_key,
             commands::settings_clear_api_key,
+            commands::settings_test_llm,
         ])
         .events(collect_events![
             SessionStatusEvent,

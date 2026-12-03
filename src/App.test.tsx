@@ -70,7 +70,7 @@ describe("application shell", () => {
     expect(within(alert).getByRole("heading", { name: "所需能力暂不可用" })).toBeInTheDocument();
     expect(within(alert).getByText("错误码：unavailable")).toBeInTheDocument();
     expect(screen.getAllByText("REAL").length).toBeGreaterThan(0);
-    expect(screen.getByText("真实后端 · 契约未就绪")).toBeInTheDocument();
+    expect(screen.getByText("真实后端 · 逐项审批")).toBeInTheDocument();
     expect(screen.queryByRole("article", { name: "主机 演示服务器" })).not.toBeInTheDocument();
   });
 });

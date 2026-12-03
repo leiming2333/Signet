@@ -36,11 +36,11 @@ export const commands = {
 	aiSendMessage: (sessionId: string, text: string, onEvent: Channel<AiEvent>, options?: InvokeOptions) => __TAURI_INVOKE<AiRunHandle>("ai_send_message", { sessionId, text, onEvent }, options),
 	aiCancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_cancel_run", { runId }, options),
 	/**
-	 *  Fail closed until the approval service exists.
+	 *  Applies a human decision to a stored proposal.
 	 * 
-	 *  It is deliberately impossible for this stub to return `approved`: callers must
-	 *  not be able to infer that a command was authorized while no native
-	 *  confirmation path exists.
+	 *  The proposal is re-read from the backend store; the webview cannot supply the
+	 *  command, risk or host. The session must still be connected, and an approval
+	 *  only wakes the run loop after the approval audit row has been written.
 	 */
 	approvalDecide: (proposalId: string, decision: ApprovalDecision, options?: InvokeOptions) => __TAURI_INVOKE<ApprovalResult>("approval_decide", { proposalId, decision }, options),
 	auditList: (query: AuditQuery, options?: InvokeOptions) => __TAURI_INVOKE<AuditPage>("audit_list", { query }, options),
@@ -50,6 +50,15 @@ export const commands = {
 	settingsUpdateLlm: (input: LlmSettingsInput, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_llm", { input }, options),
 	settingsSetApiKey: (apiKey: string, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_set_api_key", { apiKey }, options),
 	settingsClearApiKey: (options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_clear_api_key", undefined, options),
+	/**
+	 *  Model connectivity self-test (`contract.md` §6.6).
+	 * 
+	 *  Uses the **saved** configuration so a test can never run against form values
+	 *  the user has not committed. One minimal request goes through the same provider
+	 *  client as a real run; nothing is persisted, no conversation or audit row is
+	 *  created, and the preview is redacted and capped in `ai::provider::probe`.
+	 */
+	settingsTestLlm: (options?: InvokeOptions) => __TAURI_INVOKE<LlmTestResult>("settings_test_llm", undefined, options),
 };
 
 /** Events */
@@ -362,6 +371,17 @@ export type LlmSettingsInput = {
 	provider: LlmProvider,
 	baseUrl: string,
 	model: string,
+};
+
+/**
+ *  Outcome of one model connectivity self-test (`contract.md` §5.5, §6.6).
+ * 
+ *  `reply_preview` is redacted and capped before it crosses IPC. The probe never
+ *  returns the prompt, the endpoint or the API key.
+ */
+export type LlmTestResult = {
+	latencyMs: number,
+	replyPreview: string,
 };
 
 export type NativeConfirmation = "confirmed" | "denied" | "notRequired";

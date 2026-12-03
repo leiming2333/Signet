@@ -46,3 +46,14 @@ pub struct AppSettings {
     pub policy_version: String,
     pub audit_key_status: AuditKeyStatus,
 }
+
+/// Outcome of one model connectivity self-test (`contract.md` §5.5, §6.6).
+///
+/// `reply_preview` is redacted and capped before it crosses IPC. The probe never
+/// returns the prompt, the endpoint or the API key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmTestResult {
+    pub latency_ms: u64,
+    pub reply_preview: String,
+}

@@ -10,10 +10,10 @@ import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } fr
  * Commands whose Rust implementation actually exists.
  *
  * Real mode is opened **per capability**, not globally. P1b delivered the host
- * layer, P1c the SSH session layer, P1d the PTY layer, P2 the audit ledger and
- * settings, and P3 the AI text-stream layer; approvals and tool execution are
- * still fail-closed. Calling an unimplemented command must keep returning
- * `unavailable` instead of implying the whole contract is live.
+ * layer, P1c the SSH session layer, P1d the PTY layer, P2 the audit ledger,
+ * settings and approvals, and P3 the AI conversation with tool execution. Every
+ * command in the 30-command contract is now listed here; the gate remains so a
+ * future command cannot silently become callable before its backend lands.
  *
  * Keep this list in sync with `contract.md` §14.
  */
@@ -48,11 +48,15 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "settingsUpdateLlm",
   "settingsSetApiKey",
   "settingsClearApiKey",
-  // P3: text-only AI runs. Tool calls, proposals and approvals are not
-  // implemented, so `approvalDecide` stays fail-closed.
+  // One-shot connectivity self-test against the saved provider configuration.
+  "settingsTestLlm",
+  // P3: AI conversation. Tool calls create proposals that require a human
+  // decision; the run loop executes only after the approval and its audit row.
   "aiConversationGet",
   "aiSendMessage",
   "aiCancelRun",
+  // Approval state machine, native confirmation and conversation-scope grants.
+  "approvalDecide",
 ]);
 
 /**
@@ -70,11 +74,12 @@ const DELIVERED_EVENTS = new Set<keyof BackendEvents>([
 /**
  * Whether the real backend covers a whole user flow.
  *
- * False because approvals, the native confirmation dialog and AI tool
- * execution/proposals are still missing (P2). AI chat, terminal, audit, hosts
- * and settings are not enough on their own.
+ * True since the approval service, the native confirmation dialog and the AI
+ * tool execution loop are wired. This is not a claim that every manual
+ * acceptance step has been run; `contract.md` §14 and the release checklist
+ * still track CSP and the manual desktop pass.
  */
-export const REAL_CONTRACT_READY: boolean = false;
+export const REAL_CONTRACT_READY: boolean = true;
 
 /** Lets the UI explain what real mode can and cannot do right now. */
 export function isCommandDelivered(name: keyof BackendCommands): boolean {
@@ -196,9 +201,8 @@ export function createRealClient(): BackendClient {
     events,
     channels: {
       terminal: (handler: (payload: ArrayBuffer) => void) => createTerminalChannel(handler),
-      // P3 delivers text streaming. Tool calls and proposals are not produced
-      // yet, so a run only carries `runStarted` / `assistantDelta` /
-      // `assistantMessage` / `runFinished`.
+      // P3 delivers the full run stream: text deltas, tool cards, proposals,
+      // approval results and one terminal `runFinished`.
       ai: (handler: (payload: AiEvent) => void) => createChannel<AiEvent>(handler),
     },
     dispose() {

@@ -66,6 +66,8 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
 
   const runtimeReady = runtimeStatus === "ready" && runtime !== null;
   const busy = mutation !== null;
+  const connectedCount = hosts.filter((host) => host.connection.state === "connected").length;
+  const configuredCount = hosts.filter((host) => host.credential.configured).length;
 
   const openCreate = () => {
     clearError();
@@ -113,17 +115,38 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
   return (
     <section className="hosts-page">
       <header className="page-header">
-        <div>
+        <div className="page-header-copy">
           <p className="page-eyebrow">连接资产</p>
           <h1>主机</h1>
           <p className="page-description">
             管理连接元数据。密码、私钥内容和口令在连接时一次性输入，不会保存到此页面。
           </p>
         </div>
-        <button type="button" className="primary-button page-action" disabled={!runtimeReady || busy || status === "loading"} onClick={openCreate}>
-          添加主机
-        </button>
+        <div className="page-header-actions">
+          <span className="page-safety-pill"><span aria-hidden="true">●</span> 本地优先 · 安全边界已启用</span>
+          <button type="button" className="primary-button page-action" disabled={!runtimeReady || busy || status === "loading"} onClick={openCreate}>
+            <span aria-hidden="true">＋</span> 添加主机
+          </button>
+        </div>
       </header>
+
+      <section className="hosts-overview" aria-label="主机概览">
+        <div className="overview-card overview-card-primary">
+          <span className="overview-label">连接资产</span>
+          <strong>{hosts.length.toString().padStart(2, "0")}</strong>
+          <span className="overview-note">已登记主机</span>
+        </div>
+        <div className="overview-card">
+          <span className="overview-label">活动会话</span>
+          <strong>{connectedCount.toString().padStart(2, "0")}</strong>
+          <span className="overview-note">当前在线</span>
+        </div>
+        <div className="overview-card">
+          <span className="overview-label">凭据状态</span>
+          <strong>{configuredCount.toString().padStart(2, "0")}</strong>
+          <span className="overview-note">已配置 · 仍不显示秘密</span>
+        </div>
+      </section>
 
       {status === "error" && hosts.length === 0 && error && (
         <ErrorPanel error={error} onRetry={() => void load()} retryLabel="重新读取" />
@@ -154,6 +177,13 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
 
       {hosts.length > 0 && (
         <>
+          <div className="collection-heading">
+            <div>
+              <span className="collection-kicker">主机目录</span>
+              <h2>你的连接</h2>
+            </div>
+            <span className="collection-count">{hosts.length} 台主机</span>
+          </div>
           <ul className="host-list">
             {hosts.map((host) => (
               <li key={host.hostId}>
@@ -171,6 +201,13 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
               </li>
             ))}
           </ul>
+          <aside className="security-callout">
+            <span className="security-callout-icon" aria-hidden="true">✦</span>
+            <div>
+              <strong>凭据与终端保持隔离</strong>
+              <p>密码、私钥口令和终端原文只在连接工作区短暂存在，不会写入主机列表或本地存储。</p>
+            </div>
+          </aside>
           <p className="hosts-footnote">
             点「连接」进入工作区。建立会话前会先要求确认主机指纹；凭据在工作区一次性输入，不在本页收集。
           </p>

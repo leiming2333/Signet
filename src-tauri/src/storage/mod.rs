@@ -48,11 +48,17 @@ impl fmt::Display for StorageError {
 /// Current UTC time as RFC3339 with milliseconds, e.g. `2026-11-25T08:30:00.000Z`
 /// (`contract.md` §3). Metadata only; never applied to a secret.
 pub fn now_rfc3339_millis() -> String {
+    rfc3339_after(std::time::Duration::ZERO)
+}
+
+/// UTC timestamp `duration` from now, in the same RFC3339 shape.
+pub fn rfc3339_after(duration: std::time::Duration) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        + duration;
 
     // Civil-from-days conversion (Howard Hinnant's algorithm), so this module
     // does not need a date crate for one timestamp format.

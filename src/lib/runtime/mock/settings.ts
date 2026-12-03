@@ -10,15 +10,18 @@ export function createSettings(faults: () => MockFaults) {
   };
   const view = (): AppSettings => clone({ ...value, auditKeyStatus: faults().auditKeyUnavailable ? "unavailable" : "available" });
 
+  /** Mirrors the Rust validation: a missing model or key never reaches a provider. */
+  const requireModel = () => {
+    if (!value.llm.model || (value.llm.provider === "openaiCompatible" && !value.llm.apiKeyConfigured)) {
+      throw commandError("providerNotConfigured");
+    }
+    const error = faults().model;
+    if (error !== "none") throw commandError(error, error !== "providerAuthFailed", error === "providerRateLimited" ? { retryAfterMs: 1000 } : undefined);
+  };
+
   return {
     dispose() { value.llm.apiKeyConfigured = false; },
-    requireModel() {
-      if (!value.llm.model || (value.llm.provider === "openaiCompatible" && !value.llm.apiKeyConfigured)) {
-        throw commandError("providerNotConfigured");
-      }
-      const error = faults().model;
-      if (error !== "none") throw commandError(error, error !== "providerAuthFailed", error === "providerRateLimited" ? { retryAfterMs: 1000 } : undefined);
-    },
+    requireModel,
     commands: {
       settingsGet: async () => view(),
       settingsUpdateLlm: async (input: LlmSettingsInput) => {
@@ -50,6 +53,14 @@ export function createSettings(faults: () => MockFaults) {
       settingsClearApiKey: async () => {
         value.llm.apiKeyConfigured = false;
         return view();
+      },
+      settingsTestLlm: async () => {
+        // Same validation order as Rust: saved config first, then the provider
+        // failure fixtures. Nothing is persisted and no conversation is touched.
+        requireModel();
+        const latencyMs = 120;
+        await new Promise((resolve) => setTimeout(resolve, latencyMs));
+        return { latencyMs, replyPreview: "OK（模拟自检回复，未联网）" };
       },
     },
   };

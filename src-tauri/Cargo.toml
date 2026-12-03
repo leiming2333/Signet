@@ -49,3 +49,12 @@ sha2 = "0.10"
 # feature), SSE for OpenAI-compatible endpoints and NDJSON for Ollama.
 reqwest = { version = "0.13", features = ["json", "stream"] }
 futures-util = "0.3"
+# Rust-owned native confirmation dialog (contract §9.2). Custom button labels on
+# Windows require the Common Controls 6.0 assembly, which build.rs already
+# declares for the app and test binaries.
+rfd = { version = "0.18", features = ["common-controls-v6"] }
+
+[dev-dependencies]
+# Test-only: generate an ephemeral host key for the in-process SSH server that
+# exercises the real exec channel. Never linked into the application binary.
+rand = "0.10"

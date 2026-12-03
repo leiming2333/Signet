@@ -14,11 +14,11 @@ import "./workspace.css";
 
 type View = "hosts" | "workspace" | "audit" | "settings";
 
-const navigation: Array<{ id: View; label: string; hint: string }> = [
-  { id: "hosts", label: "主机", hint: "元数据" },
-  { id: "workspace", label: "工作区", hint: "终端 + AI" },
-  { id: "audit", label: "审计", hint: "只读链" },
-  { id: "settings", label: "设置", hint: "模型" },
+const navigation: Array<{ id: View; label: string; hint: string; icon: string }> = [
+  { id: "hosts", label: "主机", hint: "连接资产", icon: "⌂" },
+  { id: "workspace", label: "工作区", hint: "终端 + AI", icon: "⌁" },
+  { id: "audit", label: "审计", hint: "只读链", icon: "≋" },
+  { id: "settings", label: "设置", hint: "模型与安全", icon: "⚙" },
 ];
 
 /**
@@ -61,7 +61,7 @@ export default function App() {
   const modeNote = runtime?.mode === "mock"
     ? "内存模拟 · 不执行真实命令"
     : runtime?.mode === "real"
-      ? "真实后端 · 契约未就绪"
+      ? "真实后端 · 逐项审批"
       : status === "error"
         ? "初始化失败 · 未降级到 mock"
         : "正在初始化…";
@@ -96,7 +96,10 @@ export default function App() {
                   setView(item.id);
                 }}
               >
-                <span className="nav-item-label">{item.label}</span>
+                <span className="nav-item-label">
+                  <span className="nav-item-icon" aria-hidden="true">{item.icon}</span>
+                  <span>{item.label}</span>
+                </span>
                 <span className="nav-item-hint">{needsHost ? "选择主机" : item.hint}</span>
               </button>
             );
@@ -123,13 +126,22 @@ export default function App() {
 
       <main className="workspace-frame">
         <header className="workspace-header">
-          <span className="workspace-crumb">{active.label}</span>
+          <div className="workspace-title-group">
+            <span className="workspace-kicker">工作台 / {active.hint}</span>
+            <span className="workspace-crumb">{active.label}</span>
+          </div>
           <div className="workspace-header-right">
+            {activeHost && (
+              <span className="workspace-host-pill">
+                <span className="status-dot" aria-hidden="true" />
+                {activeHost.label}
+              </span>
+            )}
             {status === "loading" && <span className="header-status">初始化中…</span>}
             <span className={`mode-badge mode-${runtime?.mode ?? "none"}`}>{modeLabel}</span>
           </div>
         </header>
-        <div className={`workspace-body${workspaceReady ? " workspace-body-full" : ""}`}>
+        <div className={`workspace-body app-content${workspaceReady ? " workspace-body-full" : ""}`}>
           {view === "hosts" ? (
             <HostsPage onOpenWorkspace={openWorkspace} />
           ) : view === "workspace" ? (
@@ -156,6 +168,30 @@ export default function App() {
           )}
         </div>
       </main>
+
+      <nav className="mobile-nav" aria-label="移动端主导航">
+        {navigation.map((item) => {
+          return (
+            <button
+              key={item.id}
+              type="button"
+              className="mobile-nav-item"
+              aria-label={`移动端${item.label}`}
+              aria-current={view === item.id ? "page" : undefined}
+              onClick={() => {
+                if (item.id === "workspace" && activeHost === null) {
+                  setView("hosts");
+                  return;
+                }
+                setView(item.id);
+              }}
+            >
+              <span className="mobile-nav-icon" aria-hidden="true">{item.icon}</span>
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
 
       {runtime?.mockConfirmation && <MockConfirmationHost confirmation={runtime.mockConfirmation} />}
     </div>

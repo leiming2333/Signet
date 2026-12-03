@@ -10,7 +10,9 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     watch: {
-      ignored: ["**/src-tauri/**"],
+      // `.dsh-ctx` holds handoff logs and screenshots that Windows keeps locked;
+      // watching them crashed the dev server with EBUSY.
+      ignored: ["**/src-tauri/**", "**/.dsh-ctx/**"],
     },
   },
   envPrefix: ["VITE_", "TAURI_"],

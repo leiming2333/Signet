@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { LlmProvider, LlmSettingsInput } from "../bindings";
+import type { LlmProvider, LlmSettingsInput, LlmTestResult } from "../bindings";
 import SegmentedControl from "../components/common/SegmentedControl";
 import { toErrorView, type ErrorView } from "../lib/errors";
 import { PROVIDER_PROFILES, isPresetModel, presetsFor } from "../lib/settings/model-presets";
@@ -35,6 +35,11 @@ export default function SettingsPage() {
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [modelTouched, setModelTouched] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** Configuration the backend actually stores; the self-test uses only this. */
+  const [saved, setSaved] = useState<LlmSettingsInput | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<LlmTestResult | null>(null);
+  const [testError, setTestError] = useState<ErrorView | null>(null);
 
   /** Uncontrolled one-shot secret. Never mirrored into React state. */
   const apiKeyRef = useRef<HTMLInputElement>(null);
@@ -57,6 +62,11 @@ export default function SettingsPage() {
         setBaseUrl(settings.llm.baseUrl);
         setModel(settings.llm.model);
         setApiKeyConfigured(settings.llm.apiKeyConfigured);
+        setSaved({
+          provider: settings.llm.provider,
+          baseUrl: settings.llm.baseUrl,
+          model: settings.llm.model,
+        });
         setState("ready");
       } catch (reason) {
         if (!active) return;
@@ -73,6 +83,22 @@ export default function SettingsPage() {
   useEffect(() => clearApiKeyInput, [clearApiKeyInput]);
 
   const profile = PROVIDER_PROFILES[provider];
+
+  /**
+   * The self-test runs against the **saved** configuration, so an unsaved edit
+   * must block it instead of silently testing the previous endpoint.
+   */
+  const dirty =
+    saved !== null &&
+    (provider !== saved.provider ||
+      baseUrl.trim() !== saved.baseUrl ||
+      model.trim() !== saved.model);
+
+  // A result belongs to the configuration it was measured against.
+  useEffect(() => {
+    setTestResult(null);
+    setTestError(null);
+  }, [provider, baseUrl, model]);
 
   const chooseProvider = (next: LlmProvider) => {
     if (next === provider) return;
@@ -100,11 +126,35 @@ export default function SettingsPage() {
       const input: LlmSettingsInput = { provider, baseUrl: baseUrl.trim(), model: model.trim() };
       const settings = await client.commands.settingsUpdateLlm(input);
       setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      // Mirror the stored (trimmed) values so "unsaved changes" reflects reality.
+      setProvider(settings.llm.provider);
+      setBaseUrl(settings.llm.baseUrl);
+      setModel(settings.llm.model);
+      setSaved({
+        provider: settings.llm.provider,
+        baseUrl: settings.llm.baseUrl,
+        model: settings.llm.model,
+      });
       setNotice("模型设置已保存。");
     } catch (reason) {
       setError(toErrorView(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** One minimal request through the backend; nothing is persisted. */
+  const testConnection = async () => {
+    if (!client || busy || testing || dirty) return;
+    setTesting(true);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      setTestResult(await client.commands.settingsTestLlm());
+    } catch (reason) {
+      setTestError(toErrorView(reason));
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -291,6 +341,38 @@ export default function SettingsPage() {
             >
               {busy ? "保存中…" : "保存模型设置"}
             </button>
+            <button
+              type="button"
+              className="ghost-button"
+              disabled={busy || testing || dirty || !model.trim()}
+              onClick={() => void testConnection()}
+            >
+              {testing ? "测试中…" : "测试连接"}
+            </button>
+          </div>
+          <small className="field-hint">
+            {dirty
+              ? "有未保存的修改：自检使用已保存的配置，请先保存再测试。"
+              : "自检会向该提供方发送一次最小请求（不含对话内容），不写对话或审计记录。"}
+          </small>
+
+          <div className="settings-test" aria-live="polite">
+            {testing && <p role="status">正在连接模型服务…</p>}
+            {testResult && (
+              <div className="alert" role="status">
+                <strong>自检成功：往返 {testResult.latencyMs} ms</strong>
+                <pre className="settings-test-preview">
+                  {testResult.replyPreview || "（模型返回了空文本）"}
+                </pre>
+              </div>
+            )}
+            {testError && (
+              <div className="alert error" role="alert">
+                <strong>{testError.title}</strong>
+                <p>{testError.recovery}</p>
+                <p className="panel-error-code">错误码：{testError.code}</p>
+              </div>
+            )}
           </div>
         </section>
 

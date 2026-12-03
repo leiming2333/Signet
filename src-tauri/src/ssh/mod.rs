@@ -32,6 +32,7 @@ use crate::types::sessions::{
     HostKeyChallenge, HostKeyChallengeReason, HostKeyDecision, SessionInfo, SessionState,
 };
 
+pub mod exec;
 pub mod session_status;
 pub mod terminal;
 

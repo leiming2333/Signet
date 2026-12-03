@@ -156,7 +156,7 @@ export default function RuntimeHarness() {
 
   return (
     <main className="runtime-harness">
-      <span className="runtime-badge">{runtime?.mode === "real" ? "REAL · 当前契约未就绪" : "MOCK · 内存模拟 · 不执行命令"}</span>
+      <span className="runtime-badge">{runtime?.mode === "real" ? "REAL · 后端已接入" : "MOCK · 内存模拟 · 不执行命令"}</span>
       <h1>Runtime 基础模块验证</h1>
       <p>这是独立开发入口，不替代业务页面。不会接收密码、私钥或 API Key。</p>
       <section className="runtime-status" aria-busy={phase === "loading" || phase === "waiting"}>
@@ -186,7 +186,7 @@ export default function RuntimeHarness() {
         </section>
       )}
 
-      <p className="runtime-warning">真实系统确认和策略仍需 Rust 实现；当前 Rust 命令面是失败关闭的 stub。原型入口与 CSP 的迁移不包含在本模块。</p>
+      <p className="runtime-warning">审批、原生确认与 AI 工具执行由 Rust 负责并已接入；本开发入口只验证 mock 审批卡片。真实系统确认不能在这里模拟。</p>
       {runtime?.mockConfirmation && <MockConfirmationHost confirmation={runtime.mockConfirmation} />}
     </main>
   );

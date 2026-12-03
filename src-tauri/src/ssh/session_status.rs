@@ -104,6 +104,11 @@ pub fn mark_disconnected(app: &tauri::AppHandle, session_id: &str, host_id: &str
         session_id,
         TerminalCloseReason::ConnectionLost,
     );
+    // A disconnected transport stops the active run and invalidates every
+    // pending proposal and scope grant: they can never be replayed on a new
+    // connection (§9.3). History stays so the user can read it after reconnect.
+    state.ai.cancel_session(session_id);
+    state.approvals.clear_session(session_id);
     emit(
         app,
         session_id,

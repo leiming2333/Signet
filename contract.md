@@ -1,13 +1,13 @@
 # SSHAI IPC 契约 v1.2
 
 - 状态：目标契约，Phase 0 基线
-- 契约版本：v1.2（对 v1 的修订；v1.1 为语义澄清，v1.2 为生成器落地修订）
-- 日期：2026-11-25
+- 契约版本：v1.3（对 v1 的兼容修订；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令）
+- 日期：2026-12-02
 - 适用版本：SSHAI 0.1.x
 - 权威来源：`src-tauri` 中的 Rust 类型、命令实现和 tauri-specta 导出结果
 - 前端入口：`src/bindings.ts`
 
-这版契约描述目标行为。Rust 侧已注册本契约全部 29 个命令与 3 个事件，但只有命令面、类型、错误模型和 bindings 生成完成交付；主机存储、SSH、终端、审批、审计、AI 的实现仍按阶段推进，未实现者返回 `unavailable`。实现状态见 §14。
+这版契约描述目标行为。Rust 侧已注册并交付本契约全部 30 个命令与 3 个事件：主机存储、SSH、终端、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
 
 ### 变更记录
 
@@ -33,6 +33,13 @@
 6. 前端迁移清单（3 项，必须与 v1.2 同批合入）：`mock.ts` 的 void 命令改 `null`；`real.ts` 与 `mock.ts` 的事件适配改为解包 `payload`；`terminal.test.ts` 与 `RuntimeHarness.tsx` 的模拟事件按 `Event<T>` 形状构造。
 
 不提升主版本的理由：SSH/IPC 语义没有变化，破坏面只在前端适配层，且 `real.ts` 是契约允许的薄适配位置（§1.6）。
+
+**v1.3（2026-12-02，兼容修订。新增一个命令，未修改既有命令、事件、错误码集合或字段）**
+
+1. §6.1 新增 `settings_test_llm`（无入参，返回 `LlmTestResult`），用于设置页的模型连通性自检。命令数 29 → 30。
+2. §5.5 新增 `LlmTestResult`：`latencyMs` 与 `replyPreview`。
+3. §6.6 规定自检语义：只发一次最小请求，不写对话、审计或持久化，不回传密钥；预览已脱敏且不超过 200 字节；总超时 15 秒。
+4. 不新增错误码：失败复用 §4.4 的 `providerNotConfigured` / `providerAuthFailed` / `providerRateLimited` / `providerUnavailable` / `contextTooLarge` / `modelRefused`，超时复用 §4.1 的 `timeout`。
 
 ## 1. 契约地位与变更规则
 
@@ -254,6 +261,7 @@ type CommandError = {
 - `AuditVerification`：`valid`、`checkedEntries`、`firstBrokenSeq`、`keyAvailable`、`checkedAt`。`valid` 只有在链完整、密文完整、密钥可用且截断锚点一致时才为 `true`；`firstBrokenSeq` 可以指向一个已不存在的序号（尾部被删除时）。
 - `AppSettings`：`llm`、`policyVersion`、`auditKeyStatus`。`llm` 只含 `provider`、`baseUrl`、`model`、`apiKeyConfigured`。
 - `LlmSettingsInput`：`provider`、`baseUrl`、`model`，不含 API Key。
+- `LlmTestResult`：模型连通性自检结果。`latencyMs` 是一次最小请求的往返耗时（毫秒）；`replyPreview` 是模型回复经后端脱敏后的预览，最多 200 字节，不含提示词、地址或密钥。
 
 ## 6. 命令
 
@@ -266,7 +274,7 @@ type CommandError = {
 | `hosts_create` | `input` | `HostDetail` | `invalidArgument`, `conflict` | P1 |
 | `hosts_update` | `hostId`, `input` | `HostDetail` | `invalidArgument`, `notFound`, `conflict` | P1 |
 | `hosts_delete` | `hostId` | `void` | `notFound`, `hostInUse` | P1 |
-| `hosts_credentials_set` | `hostId`, `credential`, `persist` | `CredentialStatus` | `invalidArgument`, `notFound`, `credentialStoreUnavailable` | P1 |
+| `hosts_credentials_set` | `hostId`, `credential`, `persist` | `CredentialStatus` | `invalidArgument`, `credentialInvalid`, `notFound`, `credentialStoreUnavailable` | P1 |
 | `hosts_credentials_status` | `hostId` | `CredentialStatus` | `notFound` | P1 |
 | `hosts_credentials_clear` | `hostId` | `void` | `notFound` | P1 |
 | `sessions_list` | — | `SessionSummary[]` | `internal` | P1 |
@@ -290,6 +298,7 @@ type CommandError = {
 | `settings_update_llm` | `input` | `AppSettings` | `invalidArgument`, `invalidProvider` | P3 |
 | `settings_set_api_key` | `apiKey` | `AppSettings` | `invalidArgument`, `credentialStoreUnavailable` | P3 |
 | `settings_clear_api_key` | — | `AppSettings` | `credentialStoreUnavailable` | P3 |
+| `settings_test_llm` | — | `LlmTestResult` | `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `contextTooLarge`, `modelRefused`, `timeout` | P3 |
 
 ### 6.2 主机命令语义
 
@@ -318,15 +327,19 @@ type CommandError = {
 - `ai_send_message` 先校验会话、模型配置和文本长度，再返回 `AiRunHandle`；模型请求在后台运行，事件通过 `onEvent` 通道发送。
 - 会话的对话只存在内存里，`session_close` 后删除。MVP 不做跨会话历史。
 - 后端从脱敏后的系统信息、工具结果和对话消息组装上下文。前端不得上传终端滚动缓冲或原始输出。
-- `ai_cancel_run` 立即标记 run 为取消，停止读取模型流，拒绝所有待决提议；已完成或已拒绝的提议不变。
-- 只读工具是否可以免审批由后端策略决定；`exec_command` 一律需要人工审批。
+- `ai_cancel_run` 立即标记 run 为取消，停止读取模型流，拒绝所有待决提议；已完成或已拒绝的提议不变。待决提议的取消由 run loop 统一收口，命令层不直接解决提议。
+- 工具调用串行执行，单 run 最多 4 轮模型请求、8 次工具调用。模型请求的每个工具都必须先变成后端提议并等待审批；没有“只读自动放行”例外。
+- 工具执行只走 `ssh::exec` 的独立 exec channel，不写入 PTY，不经过前端。命令最长 8 KiB，输出最多 64 KiB，超时 60 秒。
+- 执行前后端重新校验提议状态、命令哈希、策略、会话代际和 120 秒窗口；执行后把脱敏结果回填模型。工具失败是模型可见的结果，不是前端可执行路径。
 
 ### 6.5 审批命令语义
 
-- `approval_decide` 只处理当前后端保存的待决提议。提议不属于当前会话、已过期、已决策都返回错误。
+- `approval_decide` 只处理当前后端保存的待决提议。提议不属于当前会话、会话已断开、已过期、已决策都返回错误。
 - 授予执行的决策必须先经过 Rust 侧原生确认。`allowConversationScope` 还要经过范围授权确认。
 - 同一个提议重复提交同一决策是幂等的，返回已有结果；提交不同决策返回 `approvalAlreadyDecided`。
 - 拒绝不需要原生确认，立即生效。
+- 批准路径的审批审计写入失败时返回 `auditKeyUnavailable` / `auditUnavailable`，提议标记 `blocked`，run 收到拒绝结果，不执行。
+- 命中 §9.3 已有范围授权时，`approval_decide` 不是必需步骤；后端在提议创建时完成全量复算并直接批准。前端不能请求创建、扩展或撤销范围授权。
 
 ### 6.6 审计与设置语义
 
@@ -336,6 +349,7 @@ type CommandError = {
 - `settings_update_llm` 的 `baseUrl` 只接受 `http://` 或 `https://`。非本机地址必须用 HTTPS；URL 里不能带用户名、密码或查询串中的密钥。
 - `settings_set_api_key` 只写钥匙串，返回的 `AppSettings` 只带 `apiKeyConfigured: true`。任何日志、错误、事件都不能回显 key。
 - `settings_clear_api_key` 幂等。
+- `settings_test_llm` 使用**已保存**的模型配置，不读取前端表单值；未保存的修改必须先保存再自检。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；模型或 Key 未配置时失败关闭返回 `providerNotConfigured`，不发请求。
 
 ## 7. 全局事件
 
@@ -389,26 +403,41 @@ v1.2 起，`src/bindings.ts` 的 `events.*.listen` 由生成器提供，回调�
 - AI 通道只传文本和元数据，不传终端原始字节，不传秘密。
 - 后端必须在流式输出前做脱敏；`assistantDelta` 本身不写入持久化存储。
 - 前端渲染 AI 文本时只能当纯文本。不能把模型输出塞进 `innerHTML`，不能自动加载图片或打开链接。
+- 工具调用串行执行：每次 `toolCallStarted` 之后才可能出现该调用的 `proposalCreated`、`approvalResolved` 和 `toolCallFinished`。
+- 单个 run 最多 4 轮模型请求、8 次工具调用。达到任一上限时以 `runFinished(failed)` 结束，不伪造最终答复。
+- 工具调用前的 `assistantDelta` 只是该轮叙述；`assistantMessage` 只承载最后一轮（无工具调用）的文本，不拼接前几轮。
+- `proposalCreated` 的 `proposal.status` 可能是 `pending` 或 `approved`。后者表示命中 §9.3 范围授权，不再发送 `approvalResolved`。
+- `approvalResolved` 在人工批准、人工拒绝、过期或取消时发送。取消的 `result.status` 是 `denied`，`proposal.status` 是 `cancelled`，两者含义不同：前者是审批结果，后者是提议生命周期。
+- 执行前后端必须重新校验提议状态、命令哈希、策略、会话代际和 120 秒窗口；任一项失败时发 `toolCallFinished(error)`，不拉起进程。
+- 工具结果最多 64 KiB，超出截断并标注；回填模型和事件预览前都先脱敏，`resultPreview` 最多 2 KiB。
 
 ## 9. 审批协议
 
 ### 9.1 状态机
 
 ```text
-proposalCreated(pending)
+proposalCreated(pending) + proposal 审计
   ├─ deny
-  │    └─ denied（不弹原生框）→ 写审计 → 通知模型
+  │    └─ denied（不弹原生框）→ 写 approval 审计 → commit → 通知模型
   ├─ allowOnce / allowConversationScope
   │    ├─ 重新校验：提议状态、120 秒有效期、策略、命令哈希
   │    ├─ 决策不在 allowedDecisions → decisionNotAllowed
   │    ├─ 高危/严重请求范围授权 → decisionNotAllowed 或 scopeNotAllowed
-  │    ├─ Rust 原生确认框
-  │    │    ├─ 确认 → approved → 执行 → 写审计
+  │    ├─ Rust 原生确认框（同一时间只允许一个）
+  │    │    ├─ 确认 → approved → 写 approval 审计 → commit → 执行前复算
   │    │    └─ 取消 → denied（nativeConfirmation: denied）→ 写审计
-  │    └─ 原生框打不开 → unavailable，不执行
-  └─ 120 秒超时
-       └─ expired → 写审计 → 通知模型
+  │    ├─ 批准审计失败 → blocked → 以拒绝结果唤醒 run，不执行
+  │    └─ 原生框打不开 → unavailable，提议保持待决，不执行
+  ├─ 120 秒超时
+  │    └─ expired → 写审计 → 通知模型
+  └─ run 取消 / 会话关闭
+       └─ cancelled → 写 approval 审计（best effort）→ 通知模型
 ```
+
+- 命中 §9.3 范围授权时跳过人工决策：写 `approval` 审计，`confirmed_by` 为 `conversationScope`，直接进入执行前复算。
+- `approval_decide` 用 `claim_audit` 保证同一提议只写一条审批审计；重复同一决策返回已存结果，不同决策返回 `approvalAlreadyDecided`。
+- 批准后到执行前还有一次 `recheck_execution`：状态、命令哈希、策略、120 秒窗口和会话代际必须全部通过。失败标记 `blocked`，不执行。
+- 执行前必须先写 `execution/started` 审计；写不进去就不拉起进程。进程结束后 `executed` / `failed` 审计是 best effort，但失败不会把已执行结果改写成成功。
 
 ### 9.2 原生确认
 
@@ -445,12 +474,12 @@ proposalCreated(pending)
 
 每条 AI 执行至少产生以下记录：
 
-1. `proposal`：AI 提议，记录脱敏命令、命令哈希、命令密文、风险、能力标签。
-2. `approval`：审批结果，记录请求决策、最终决策、授权范围、确认方式。
-3. `execution` / `started`：实际拉起进程前写入。
-4. `execution` / `executed` 或 `failed` / `cancelled`：进程退出后写入返回码和耗时。
+1. `proposal`：AI 提议，记录脱敏命令、命令哈希、命令密文、风险、能力标签。写入失败时提议标记 `blocked`，不进入审批。
+2. `approval`：审批结果，记录请求决策、最终决策、授权范围、确认方式。批准路径必须写入成功才能唤醒执行；拒绝、过期和取消路径失败只记录日志，不改变拒绝结果。
+3. `execution` / `started`：实际拉起进程前写入。写入失败时标记 `blocked`，不执行。
+4. `execution` / `executed` 或 `failed`：进程退出后写入返回码和耗时。
 
-只读工具如果免审批，写 `toolCall` 记录；连接和断开写 `connection` 记录；策略拒绝写 `policy` 记录。审计只追加，不更新、不删除。
+当前所有工具（包括只读工具）都要求人工审批，因此不产生 `toolCall` 免审批记录；`toolCall` 类型保留给后续只读自动放行策略。连接和断开写 `connection` 记录；策略拒绝写 `policy` 记录。审计只追加，不更新、不删除。
 
 ### 10.2 存储字段
 
@@ -525,7 +554,7 @@ proposalCreated(pending)
 
 ## 12. Mock 对齐
 
-- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 29 个命令和 3 个事件。
+- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 30 个命令和 3 个事件。
 - Mock 的错误码、状态机、审批限制、审计字段必须和本契约一致；可以简化耗时，但不能放宽安全规则。
 - Mock 的原生确认用明确标注“模拟系统确认”的独立对话框表示，不能直接自动批准。
 - Mock 收到密码、口令或 API Key 时只校验非空，立即丢弃，只保留 `configured` 布尔值。
@@ -537,13 +566,14 @@ proposalCreated(pending)
 
 - 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
 - 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
-- 命令面测试：29 个命令全部注册；未实现阶段的命令只返回 `unavailable`，stub 不可能返回 `approved` 或触发执行。
-- 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`。
+- 命令面测试：30 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`；遗留 `api.ts` 已删除，没有迁移债豁免。
 - 事件清单测试：三个事件名和载荷类型一致，AI 通道事件是判别联合。
 - 高危拦截：critical 提议的 `allowedDecisions` 不含 scope；UI 不渲染该按钮；直接请求 scope 返回 `decisionNotAllowed`。
-- 原生确认：allowOnce 在没有原生确认时不能执行；原生取消返回 denied。
+- 原生确认：allowOnce 在没有原生确认时不能执行；原生取消返回 denied；第二个并发确认返回 `conflict`。
 - 拒绝路径：deny 后没有执行记录，审计有 proposal 和 approval 两条。
-- 范围授权：命中范围时命令哈希仍校验；重连后旧范围失效。
+- 工具循环：拒绝结果回填模型；批准审计或执行启动审计失败时不执行；4 轮或 8 次调用上限以 `runFinished(failed)` 结束；`assistantMessage` 只包含最后一轮文本。
+- 范围授权：命中范围时命令哈希仍校验；重连后旧范围失效；高危不命中。
 - 终端背压：1 MiB 窗口、ack 累计、30 秒超时、通道断开停止读取。
 - AI 顺序：seq 连续，重复和乱序被忽略，runFinished 只出现一次。
 - 审计链：篡改任意字段、密文或 prev_hash 都能被 `audit_verify` 发现；删除尾部条目由 `audit.head` 锚点发现。
@@ -555,16 +585,18 @@ proposalCreated(pending)
 
 | 能力 | 当前 | 目标阶段 |
 |---|---|---|
-| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（29 命令 / 3 事件 / 42 错误码） | 完成 |
-| 命令注册与错误模型 | 29 命令全部注册；42 码闭集 + `retryable` 派生；未实现者返回 `unavailable` | P1a 完成 |
+| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（30 命令 / 3 事件 / 42 错误码） | 完成 |
+| 命令注册与错误模型 | 30 命令全部注册并交付；42 码闭集 + `retryable` 派生 | 完成 |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
 | PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
 | 主机 CRUD、凭据内存后端 | P1b 完成：8 个 `hosts_*` 命令接 SQLite + 内存凭据；`connection` 由活动会话派生，`lastConnectedAt` 在成功连接后写回 | 完成 |
-| 会话列表、重连 | P2b 完成：`session_reconnect` 先退役旧会话与 PTY，再以钉死指纹重连；密钥变化硬拒绝。`session-status` 事件已交付（连接/断开/关闭/重连/失败），传输断开由后台观察 `Handle::is_closed` 检测。审批状态机仍待 P2b 其余部分 | P2 |
-| AI 对话、流式、工具调用 | P3 文本对话完成：`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON 与 OpenAI 兼容 SSE），事件按 `seq` 连续、`runFinished` 唯一；工具调用、命令提议与执行尚未实现 | P3（工具待 P2b） |
-| 审批、Rust 原生确认 | 前端审批卡片与 mock 全流程已有；Rust 未实现，stub 不可能返回 approved | P2 |
-| 审计、哈希链、加密命令 | P2a 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现，连接/断开写 `connection` 记录。提议/审批/执行记录待 P2b | P2 |
-| 设置、BYOK、Ollama | 设置后端完成：4 个 `settings_*` 命令真实实现。非秘密配置（provider / baseUrl / model）存 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。LLM 调用本身仍属 P3 | 完成（配置面） |
+| 会话列表、重连 | P2b 完成：`session_reconnect` 先退役旧会话与 PTY，再以钉死指纹重连；密钥变化硬拒绝。`session-status` 事件已交付（连接/断开/关闭/重连/失败），传输断开由后台观察 `Handle::is_closed` 检测。重连、关闭和断线都会清除审批提议与范围授权 | 完成 |
+| AI 对话、流式、工具调用 | P3 完成：文本对话 + 多轮工具调用。`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON 与 OpenAI 兼容 SSE），工具调用串行、每轮提议都需审批，执行走独立 SSH exec channel；`seq` 连续、`runFinished` 唯一 | 完成 |
+| 审批、Rust 原生确认 | P3 完成：`ApprovalService` 状态机、120 秒 TTL、15 分钟范围授权、幂等决策、`claim_audit` 去重、`recheck_execution` 复算；`rfd` 系统确认框，同一时间只允许一个；批准审计失败时失败关闭 | 完成 |
+| 审计、哈希链、加密命令 | P2a + P3 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现；连接、提议、审批、执行写真实记录，提议/批准/执行启动失败关闭 | 完成 |
+| 设置、BYOK、Ollama | 设置后端完成：5 个 `settings_*` 命令真实实现。非秘密配置（provider / baseUrl / model）存 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。`settings_test_llm` 用已保存配置发一次最小自检请求，不写对话或审计。LLM 调用由 P3 消费这些配置 | 完成 |
+
+| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 30 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
 
 契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
 
@@ -759,6 +791,73 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 验证：`cargo test --lib` 131 项（新增 19 项：SSE/NDJSON 解析、401/429/上下文错误分类、sink 取消、完整 run 事件序列与消息落库、协作取消、鉴权失败 run）、`pnpm test` 18 文件 / 114 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过，`export_bindings` 无 diff。`ai::tests` 用真实 HTTP 服务与真实 `tauri::ipc::Channel` 跑通端到端事件序列。
 
 未完成：工具调用与命令提议（需要 P2b 策略/审批）、原生确认、跨会话历史、模型连通性自检按钮、`ai_conversation_get` 的前端恢复（面板仍只靠事件累积，刷新后需重新拉取，尚未接入）。
+
+### 14.14 P3 工具调用、审批与原生确认（2026-12-02）
+
+`approval_decide` 从失败关闭 stub 变为真实状态机；AI run loop 现在能把模型工具调用变成“提议 → 人工审批 → 原生确认 → 复算 → SSH 执行 → 审计 → 结果回填”的完整链路。`REAL_CONTRACT_READY` 改为 `true`，`DELIVERED_COMMANDS` 覆盖全部 29 个命令。没有新增 command、event、错误码或字段，`export_bindings` 只更新了 `approval_decide` 的文档注释。
+
+- **策略**（`src-tauri/src/policy/`）：静态分词 + 能力标签 + 风险等级 + `allowedDecisions` + 命令哈希 + `targetFamily`。未知命令、命令替换、`eval`、heredoc 一律 high；`rm -rf` 系统路径 critical；high/critical 永远不提供 `allowConversationScope`。所有工具当前都 `requires_approval: true`，没有只读自动放行。
+- **审批**（`src-tauri/src/approval/`）：120 秒 TTL、15 分钟范围授权（每对话最多 10 条）、同一时间只允许一个原生框、幂等决策、`claim_audit` 防重复审计、`recheck_execution` 执行前全量复算。批准审计失败时 `block_after_audit_failure` 以拒绝结果唤醒 run，不执行；提议审计或执行启动审计失败时标记 `blocked`。
+- **原生确认**：`rfd 0.18` 系统消息框，`build.rs` 为 app/test 嵌入 Common Controls 6 manifest；按钮文案由 Rust 生成，webview 不能提供说明文本。关闭窗口、取消或未知按钮一律视为拒绝。
+- **执行**（`src-tauri/src/ssh/exec.rs`）：独立 exec channel，不写 PTY；60 秒超时、64 KiB 输出上限、控制字符清理、退出码回传。执行前必须先写 `execution/started` 审计。
+- **run loop**（`src-tauri/src/ai/mod.rs`）：工具调用串行；单 run 最多 4 轮模型请求、8 次工具调用；工具结果脱敏后回填模型。`assistantMessage` 只承载最后一轮无工具调用的文本，不拼接前几轮。达到轮次或调用上限时以 `runFinished(failed)` 结束。
+- **生命周期**：`session_close`、`session_reconnect`、`hosts_delete` 和传输断开都会清除待决提议与范围授权；旧会话代际不能复用。`ai_cancel_run` 只设置协作式取消标志，由 run loop 统一解决待决提议并发 `approvalResolved`，避免命令层与 run loop 双重解决导致事件和审计丢失。
+- **前端**：`real.ts` 交付 `approvalDecide`；工作区在连接后调用 `ai_conversation_get` 恢复消息、工具卡片和提议，处理 `approvalResolved` 使卡片失效，`toolCallStarted` 后开启新的助手气泡，run 结束刷新审计。real 模式文案改为“工具调用需人工审批 · 不自动执行”。
+- **发布门禁**：`tauri.conf.json` 的 `csp: null` 已替换为生产 CSP（`default-src 'self'`、`script-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src 'none'` 等）和独立的 `devCsp`。旧的 `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` / `lib/api.ts` 已删除，裸 `invoke` 扫描不再有迁移债豁免。
+
+验证：`cargo test --lib` 167 项（新增审批状态机、原生选择、策略、工具调用 run loop、拒绝路径审计等）、`pnpm test` 18 文件 / 114 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过。`ai::tests` 用真实 HTTP 服务、真实 `tauri::ipc::Channel` 和内存 SQLite 跑通“提议 → 拒绝 → 审计 → 回填”的端到端路径。
+
+未完成：真实桌面全流程手工验收（连接 → 终端 → 提议 → 原生确认 → 执行 → 审计）尚未在本机重新跑完；执行结束审计仍是 best effort，崩溃可能留下 `started` 而无结束记录；跨会话历史、模型连通性自检、SFTP、只读自动放行和单独撤销范围授权的命令仍未实现。
+
+### 14.15 P3 审批执行链路补测与真机回归（2026-12-02）
+
+本次是 §14.14 的收尾，不新增 command、event、错误码或字段；`export_bindings` 无新增 diff。目标是补上 §14.14 承认的空白：审批通过后的执行路径此前没有自动化测试。
+
+- **可测性改造（内部类型，不是 IPC）**：`ai::ToolRuntime` 不再直接持有 `SessionRegistry` 并调用 `ssh::exec::run`，而是持有两个注入点：
+  - `SessionConnectedCheck`（`Arc<dyn Fn(sessionId, hostId) -> bool>`）：生产实现读取实时会话注册表，校验 `connected` 与 `hostId`；测试注入返回 `true` 的桩。
+  - `CommandExecutor` trait + `SshCommandExecutor`：生产实现调用 `ssh::exec::run`（独立 exec channel）；测试注入记录调用、返回固定 `ExecOutput` 的脚本执行器。
+  生产语义不变：执行前仍然依次经过 `recheck_execution`（状态、120 秒 TTL、策略、命令哈希）、会话连通性检查、`execution/started` 必写审计。
+- **新增测试**（`ai::tests`）：
+  1. `an_approved_tool_call_is_audited_executed_and_fed_back`：真实 HTTP 模型服务 + 真实 `Channel` + 内存 SQLite。流程为提议 → `ApprovalService::decide(AllowOnce)`（假原生确认器返回允许）→ 审批审计行 → `commit` 释放 run loop → 复算 → `execution/started` → 执行器收到 `uptime` → `execution/executed` → 工具卡片 `ok`/退出码 0 → 最终 assistant 文本回填；断言审计里恰好两条 `execution`（started + executed）和一条 `approval`。
+  2. `an_unavailable_audit_key_blocks_the_proposal_and_execution`：审计密钥为 `None` 时提议即被标记 `blocked`，运行以 `runFinished(failed, auditKeyUnavailable)` 结束，执行器零调用且审计表为空。
+  3. 修正测试服务器时序：只请求一轮的用例不再等待第二连接，避免测试挂起。
+- **真实传输测试**（`ssh::exec::tests`）：在进程内启动一个最小 russh 服务端（接受任意密码、实现 `exec`、stdout/stderr/非零退出码），用真实 `probe` + `connect_authenticated`（钉死指纹）建立会话并注册到 `SessionRegistry`，再调用 `ssh::exec::run`。断言 stdout 含 `executed: <command>`、stderr 被单独捕获、退出码 7 原样返回。
+- **完整链路测试**（`ai::tests::an_approved_tool_call_executes_over_the_real_ssh_transport`）：模型工具调用 → `AllowOnce`（假原生确认器）→ 审批审计 → `recheck_execution` → `SshCommandExecutor` → 真实 russh exec 通道 → 执行审计 → 工具结果（含真实 stdout）回填模型。这覆盖了 §14.15 前面提到的“注入执行器”之外的最后一跳：真实 SSH 传输。
+- **真机回归（real 模式，本机 mock 模型 + 独立测试 SSH 服务）**：
+  - 设置页改为 Ollama 本地 + `http://127.0.0.1:11435` + 模型名，保存后持久化；
+  - 新增 2223 端口测试主机 → 一次性密码 → 未知主机指纹挑战 → 信任 → 工作区终端可用；
+  - 发送消息后模型产生 `exec_command` 工具调用，审批卡片显示低风险、命令、目的、能力、影响、回滚与 120 秒有效期；
+  - 点击「仅本次」后出现 **Rust 原生确认框**，内容为后端生成的主机、工具、命令、目的（标注“未经验证”）、风险、能力、影响、回滚与授权范围；关闭/取消等同拒绝；
+  - 拒绝路径端到端成立：工具卡片 `已拒绝`、审计出现 `proposal/proposed` 与 `approval/denied`、无 `execution` 记录，模型收到的工具结果是「未执行」。
+  - 限制：自动化工具无法在该系统消息框上完成“允许”按钮的点击（任何合成输入都会被 rfd 视为取消并失败关闭）。因此**人工点击允许**这一步仍留给真实桌面验收；“允许 → 真实 SSH 执行 → 执行审计”已由上述真实 russh 传输测试覆盖。
+
+验证：`cargo test --lib` 171 项、`pnpm test` 18 文件 / 115 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` 仅保留 `approval_decide` 的文档注释 diff。
+
+未完成/风险：原生确认框的“允许”按钮仍需人工在真实桌面上点一次；`rfd` 对话框在合成输入下会被当作取消（失败关闭方向正确，但也意味着不能用脚本冒充批准）；执行结束审计仍是 best effort。
+
+### 14.16 打包构建与生产 CSP 验收（2026-12-02）
+
+用 `pnpm tauri build --debug --no-bundle` 生成内嵌前端的桌面产物（`target/debug/sshai.exe`），并以 `http://tauri.localhost/` 加载，此时生效的是 `csp` 而不是 `devCsp`。
+
+- **已验证**：应用外壳与样式正常渲染（`script-src 'self'` / `style-src 'self' 'unsafe-inline'` 未阻断）；`hosts_list` / `audit_list` 等 IPC 调用成功；一次性密码连接 → 真实 SSH PTY → 终端键入 `hello` 后测试服务端收到 6 个 DATA 字节（5 字符 + 回车）；AI 文本流与 `proposalCreated` 经 `Channel<AiEvent>` 正常到达并渲染审批卡片。未观察到 CSP 拦截。
+- **未覆盖**：`--release` 安装包与升级路径；打包后 WebView2 的开发者工具控制台逐条告警审查；CSP 下的图片/字体边界场景（当前仅 `data:` 与自身资源）。
+- **保留项**：`style-src` 仍允许 `'unsafe-inline'`，因为 xterm 与若干运行时面板会写内联样式；这不引入脚本执行能力，但发布前应记录为已知放宽。
+
+验证：`pnpm build` + `cargo build`（tauri debug 产物）成功；真实桌面按上述步骤手工走查通过。
+
+未完成：release 安装包验收、原生确认框“允许”的人工点击、跨会话历史与模型连通性自检。
+
+### 14.17 模型连通性自检（2026-12-02）
+
+按 §6.1 / §5.5 / §6.6 的 v1.3 修订新增 `settings_test_llm`（第 30 个命令，无入参，返回 `LlmTestResult`）。这是兼容变更：没有新增事件、错误码或已有类型的字段，`export_bindings` 只新增该命令与 `LlmTestResult` 类型。
+
+- **后端**：复用 `ai_send_message` 的配置解析（`llm_request_config`），因此只使用已保存的 provider / baseUrl / model；模型名为空、地址不合法、OpenAI 兼容缺 Key 都在发请求前失败关闭为 `providerNotConfigured`。`ai::provider::probe` 复用同一个流式客户端，发送固定的 system + user 提示，不提供工具，不创建会话、不写对话、不写审计。回复在 sink 中累计，超过 2 KiB 立即停止读取（不会缓冲无界输出），再经 `audit::redact::redact_command` 脱敏并截断到 200 字节（含省略号）。总超时 15 秒，超时映射为 `timeout`；其余失败复用 `ai::provider_error` 的契约映射。
+- **前端**：设置页新增「测试连接」按钮，仅在配置未修改时可用（自检使用已保存配置）；进行中禁用重复提交，成功显示往返耗时与回复预览（纯文本 `<pre>`），失败显示错误码与恢复建议。`real.ts` 的 `DELIVERED_COMMANDS` 加入 `settingsTestLlm`；mock 复用同一套模型故障 fixture，返回本地假延迟与假预览，不联网。
+- **真机验收**（real 模式，生产 CSP 的 debug 产物 + 本地 Ollama 兼容 mock 服务）：保存 `http://127.0.0.1:11435` + `demo` 后点「测试连接」→「自检成功：往返 318 ms」与预览；把 Base URL 改为不可达的 `127.0.0.1:11499` 并保存后测试 → 「模型服务不可达 / 错误码：providerUnavailable」；改回原地址后再次成功（317 ms）。两次自检前后审计表没有新增记录，设置表仍为改回后的地址。
+
+验证：`cargo test --lib` 174 项（新增 probe 成功、超长回复截断、401 映射三个用例）、`pnpm test` 18 文件 / 118 项（新增测试成功、providerUnavailable、未保存阻止自检三个用例）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；重复运行 `export_bindings` 后 `src/bindings.ts` 哈希不变。
+
+未完成/风险：自检不会验证模型是否真的按提示回复（只看连通与可解码输出），也不覆盖 OpenAI 兼容的远端 TLS 场景；预览仍是模型原文，已脱敏但可能包含与用户问题无关的内容；`replyPreview` 为空时前端显示占位说明，不视为失败。
 
 
 

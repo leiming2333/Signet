@@ -70,6 +70,8 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
 
   const channelRef = useRef<RuntimeChannel<AiEvent> | null>(null);
   const runIdRef = useRef<string | null>(null);
+  /** The conversation is fetched once per session; a run updates it live. */
+  const historyLoadedRef = useRef<string | null>(null);
   /** True once the PTY closed: input stays disabled instead of erroring. */
   const [terminalDead, setTerminalDead] = useState(false);
 
@@ -279,6 +281,51 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
     channelRef.current = null;
   }, []);
 
+  // Restore the backend conversation once per session. The view is display
+  // data: pending proposals still need `approval_decide`, and old tool cards
+  // never grant execution.
+  useEffect(() => {
+    if (phase !== "connected" || !session) return;
+    if (historyLoadedRef.current === session.sessionId) return;
+    historyLoadedRef.current = session.sessionId;
+    let active = true;
+    void client.commands
+      .aiConversationGet(session.sessionId)
+      .then((view) => {
+        if (!active) return;
+        const restored: ChatEntry[] = view.messages
+          .filter((message) => message.role !== "tool")
+          .map((message) => ({
+            kind: "message",
+            id: message.messageId,
+            role: message.role === "user" ? "user" : "assistant",
+            text: message.text,
+          }));
+        for (const call of view.toolCalls) {
+          restored.push({
+            kind: "tool",
+            id: call.callId,
+            tool: call.tool,
+            title: call.title,
+            argumentPreview: call.argumentPreview,
+            status: call.status,
+            durationMs: call.durationMs,
+            resultPreview: call.resultPreview,
+            exitCode: call.exitCode,
+          });
+        }
+        setEntries((current) => (current.length > 0 ? current : restored));
+        setProposals((current) => (current.length > 0 ? current : view.proposals));
+      })
+      .catch((reason) => {
+        const view = toErrorView(reason);
+        if (active && view.code !== "unavailable") setError(view);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, phase, session]);
+
   const send = useCallback(async () => {
     if (!session || busy || streaming) return;
     const text = composer.trim();
@@ -332,6 +379,9 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
       }
 
       if (event.type === "toolCallStarted") {
+        // Text before a tool call is narration for that card; the model's next
+        // text after the result starts a new assistant bubble.
+        assistantId = null;
         setEntries((current) => [
           ...current,
           {
@@ -376,6 +426,23 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
         return;
       }
 
+      if (event.type === "approvalResolved") {
+        // The backend resolved this proposal (human, expiry or cancellation).
+        // Mirror the status so a stale card cannot stay interactive.
+        setProposals((current) =>
+          current.map((item) =>
+            item.proposalId === event.proposalId
+              ? { ...item, status: event.result.status }
+              : item,
+          ),
+        );
+        void client.commands
+          .auditList({ sessionId: session.sessionId, limit: 20 })
+          .then((page) => setAudit(page.entries))
+          .catch(() => {});
+        return;
+      }
+
       if (event.type === "runFinished") {
         if (event.status === "failed" && event.error) {
           pushNotice(`本轮结束：${event.error.message}`, "error");
@@ -383,6 +450,11 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
           pushNotice("本轮已取消，未产生新的执行提议。", "info");
         }
         finishRun();
+        // Proposal / approval / execution rows were appended during the run.
+        void client.commands
+          .auditList({ sessionId: session.sessionId, limit: 20 })
+          .then((page) => setAudit(page.entries))
+          .catch(() => {});
       }
     });
 
@@ -609,7 +681,7 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
           <header className="pane-head">
             <h2>AI 对话</h2>
             <span className="pane-hint">
-              {client.mode === "mock" ? "提议需审批 · 不自动执行" : "仅文本对话 · 工具执行未接入"}
+              {client.mode === "mock" ? "提议需审批 · 不自动执行" : "工具调用需人工审批 · 不自动执行"}
             </span>
           </header>
 
@@ -628,7 +700,7 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
               placeholder={
                 client.mode === "mock"
                   ? "描述要诊断的问题（mock 固定场景，不调用真实模型）"
-                  : "描述要诊断的问题；模型只做文字分析，不会执行命令"
+                  : "描述要诊断的问题；模型只能提议，命令需你逐项批准"
               }
               rows={2}
               maxLength={2000}
@@ -655,13 +727,19 @@ export default function WorkspacePanel({ client, host, confirmation, onExit }: P
                   proposal={proposal}
                   host={host}
                   activeSessionId={phase === "connected" ? session.sessionId : null}
-                  onResolved={(result) =>
+                  onResolved={(result) => {
                     pushNotice(
                       result.status === "approved"
-                        ? "后端已记录批准；mock 无真实执行。"
+                        ? client.mode === "mock"
+                          ? "后端已记录批准；mock 无真实执行。"
+                          : "后端已记录批准；执行结果以工具卡片和审计为准。"
                         : "已拒绝：不会执行。",
-                    )
-                  }
+                    );
+                    void client.commands
+                      .auditList({ sessionId: session.sessionId, limit: 20 })
+                      .then((page) => setAudit(page.entries))
+                      .catch(() => {});
+                  }}
                   onError={(view) => setError(view)}
                 />
               ))}

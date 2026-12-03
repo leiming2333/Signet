@@ -50,7 +50,7 @@ describe("browser-only runtime verification", () => {
     vi.stubEnv("VITE_BACKEND_MODE", "real");
     const view = render(<RuntimeHarness />);
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("所需能力暂不可用"));
-    expect(screen.getByText("REAL · 当前契约未就绪")).toBeInTheDocument();
+    expect(screen.getByText("REAL · 后端已接入")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "连接模拟主机" })).toBeDisabled();
     view.unmount();
     vi.unstubAllEnvs();

@@ -53,12 +53,14 @@ export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, 
     <article className="host-card" aria-label={`主机 ${label}`}>
       <header className="host-card-header">
         <div className="host-identity">
+          <div className="host-card-kicker"><span className="host-card-kicker-dot" aria-hidden="true" /> SSH 连接</div>
           <h3>{label}</h3>
           <p className="host-address">
             {text(host.username)}@{text(host.host)}:{host.port}
           </p>
         </div>
         <span className={`connection-badge connection-${host.connection.state}`}>
+          <span className="connection-dot" aria-hidden="true" />
           {connectionLabels[host.connection.state]}
         </span>
       </header>

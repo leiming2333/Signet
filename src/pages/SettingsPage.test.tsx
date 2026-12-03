@@ -115,4 +115,44 @@ describe("SettingsPage", () => {
     await user.click(screen.getByRole("button", { name: "OpenAI 兼容" }));
     expect((screen.getByLabelText("模型名称") as HTMLInputElement).value).toBe("");
   });
+
+  it("tests the saved configuration and shows latency plus a preview", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    const testButton = screen.getByRole("button", { name: "测试连接" });
+    expect(testButton).toBeEnabled();
+    await user.click(testButton);
+
+    // In flight: repeat submissions are blocked.
+    expect(await screen.findByText("正在连接模型服务…")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "测试中…" })).toBeDisabled();
+
+    expect(await screen.findByText("自检成功：往返 120 ms")).toBeInTheDocument();
+    expect(screen.getByText(/OK（模拟自检回复/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "测试连接" })).toBeEnabled();
+  });
+
+  it("maps a provider failure and keeps the test available", async () => {
+    const user = userEvent.setup();
+    runtime.controls?.setFaults({ model: "providerUnavailable" });
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    await user.click(screen.getByRole("button", { name: "测试连接" }));
+    expect(await screen.findByText("模型服务不可达")).toBeInTheDocument();
+    expect(screen.getByText("错误码：providerUnavailable")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "测试连接" })).toBeEnabled();
+  });
+
+  it("blocks the self-test while the form has unsaved changes", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    await user.type(screen.getByLabelText("模型名称"), "-edited");
+    expect(screen.getByRole("button", { name: "测试连接" })).toBeDisabled();
+    expect(screen.getByText(/有未保存的修改/)).toBeInTheDocument();
+  });
 });

@@ -546,3 +546,282 @@
     grid-template-rows: minmax(240px, 1fr) minmax(240px, 1fr);
   }
 }
+
+/* Workspace visual refresh: keep the terminal and AI panes dense, but give the
+   connected session a clearer hierarchy and stronger state affordances. */
+
+.workspace-shell,
+.app-frame .workspace-body.workspace-body-full {
+  background:
+    radial-gradient(circle at 12% 0%, rgba(42, 110, 144, 0.11), transparent 32%),
+    #07111f;
+}
+
+.workspace-shell {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 75% -18%, rgba(62, 184, 174, 0.14), transparent 38%),
+    linear-gradient(135deg, #07111f, #091628 56%, #07111f);
+}
+
+.workspace-topbar {
+  min-height: 66px;
+  padding: 12px 22px;
+  background: rgba(8, 18, 32, 0.78);
+  border-bottom-color: rgba(93, 139, 170, 0.2);
+  backdrop-filter: blur(18px);
+}
+
+.workspace-brand strong {
+  color: #e9f4ff;
+  letter-spacing: 0.06em;
+}
+
+.workspace-brand-sub {
+  color: #7792ab;
+}
+
+.workspace-target {
+  color: #a1b8c9;
+}
+
+.workspace-connect > p[role="status"] {
+  max-width: 600px;
+  color: #94abc0;
+}
+
+.host-picker {
+  gap: 12px;
+}
+
+.host-pick {
+  position: relative;
+  gap: 5px;
+  padding: 17px 18px 17px 21px;
+  background: linear-gradient(135deg, rgba(16, 34, 55, 0.88), rgba(10, 24, 42, 0.96));
+  border-color: rgba(89, 137, 166, 0.22);
+  border-radius: 14px;
+  transition: transform 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.host-pick::before {
+  position: absolute;
+  top: 16px;
+  bottom: 16px;
+  left: 9px;
+  width: 3px;
+  content: "";
+  background: rgba(107, 229, 208, 0.46);
+  border-radius: 4px;
+}
+
+.host-pick:hover:not(:disabled) {
+  border-color: rgba(107, 229, 208, 0.48);
+  box-shadow: 0 16px 34px rgba(3, 12, 23, 0.26);
+  transform: translateY(-1px);
+}
+
+.host-pick strong {
+  color: #e1eff8;
+  font-size: 14px;
+}
+
+.host-pick span {
+  color: #a3bbcc;
+}
+
+.host-pick-meta {
+  color: #7894aa !important;
+}
+
+.workspace-pane {
+  background: rgba(7, 17, 31, 0.96);
+}
+
+.pane-head {
+  min-height: 54px;
+  padding: 10px 16px;
+  background: rgba(11, 28, 46, 0.9);
+  border-bottom-color: rgba(93, 139, 170, 0.18);
+}
+
+.pane-head h2 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #e2f0fb;
+  font-size: 13px;
+  letter-spacing: -0.01em;
+}
+
+.pane-head h2::before {
+  width: 7px;
+  height: 7px;
+  content: "";
+  background: var(--accent, #6be5d0);
+  border-radius: 50%;
+  box-shadow: 0 0 10px rgba(107, 229, 208, 0.7);
+}
+
+.pane-hint {
+  color: #7792ab;
+  font-size: 10px;
+}
+
+.workspace-terminal-host {
+  padding: 14px 16px 16px;
+  background: linear-gradient(180deg, rgba(7, 17, 31, 0.62), rgba(4, 12, 24, 0.95));
+}
+
+.workspace-terminal-host .xterm-viewport {
+  scrollbar-color: #294762 transparent;
+}
+
+.workspace-pane-chat {
+  background: linear-gradient(180deg, rgba(10, 24, 41, 0.98), rgba(8, 18, 32, 0.98));
+}
+
+.chat-entries {
+  gap: 12px;
+  padding: 16px;
+}
+
+.chat-entry {
+  padding: 11px 12px;
+  background: rgba(21, 42, 63, 0.46);
+  border: 1px solid rgba(94, 140, 167, 0.14);
+  border-radius: 12px;
+}
+
+.chat-user {
+  margin-left: 22px;
+  background: rgba(47, 106, 112, 0.2);
+  border-color: rgba(107, 229, 208, 0.16);
+}
+
+.chat-assistant {
+  margin-right: 14px;
+}
+
+.chat-role {
+  color: #74a8ae;
+  font-family: var(--mono, monospace);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.chat-text {
+  color: #d8e8f2;
+  font-size: 12.5px;
+  line-height: 1.65;
+}
+
+.chat-assistant .chat-text {
+  color: #b1c4d4;
+}
+
+.chat-tool {
+  background: rgba(12, 27, 46, 0.84);
+  border-color: rgba(88, 137, 163, 0.24);
+}
+
+.chat-tool-name {
+  color: #84ded0;
+  font-size: 10px;
+}
+
+.chat-tool-pre {
+  color: #bbccda;
+  background: rgba(3, 11, 21, 0.72);
+  border: 1px solid rgba(89, 131, 157, 0.14);
+  border-radius: 8px;
+}
+
+.chat-composer {
+  gap: 10px;
+  padding: 12px 14px 14px;
+  background: rgba(8, 19, 34, 0.98);
+  border-top-color: rgba(93, 139, 170, 0.18);
+}
+
+.chat-composer textarea {
+  min-height: 42px;
+  padding: 10px 12px;
+  color: #e3eff8;
+  background: rgba(17, 37, 59, 0.78);
+  border-color: rgba(93, 139, 170, 0.25);
+  border-radius: 10px;
+}
+
+.chat-composer textarea::placeholder {
+  color: #6f8aa2;
+}
+
+.chat-composer textarea:focus {
+  border-color: rgba(107, 229, 208, 0.62);
+  box-shadow: 0 0 0 3px rgba(107, 229, 208, 0.1);
+}
+
+.proposal-strip,
+.audit-strip {
+  padding: 12px 14px 14px;
+  background: rgba(9, 22, 38, 0.98);
+  border-top-color: rgba(93, 139, 170, 0.18);
+}
+
+.proposal-strip h3,
+.audit-strip h3 {
+  color: #83a1b8;
+  font-family: var(--mono, monospace);
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.audit-strip li {
+  color: #9fb5c7;
+}
+
+.workspace-connect {
+  max-width: 820px;
+  padding: 46px 28px;
+}
+
+.workspace-connect h1 {
+  color: #eaf5ff;
+  font-size: 28px;
+  letter-spacing: -0.03em;
+}
+
+.challenge-card {
+  background: linear-gradient(145deg, rgba(25, 48, 64, 0.85), rgba(12, 27, 45, 0.95));
+  border-color: rgba(244, 211, 94, 0.28);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm, 0 14px 34px rgba(0, 0, 0, 0.18));
+}
+
+@media (max-width: 700px) {
+  .workspace-body {
+    grid-template-rows: minmax(220px, 1fr) minmax(280px, 1fr);
+  }
+
+  .pane-head {
+    padding: 9px 12px;
+  }
+
+  .pane-hint {
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-user {
+    margin-left: 10px;
+  }
+
+  .chat-assistant {
+    margin-right: 6px;
+  }
+}

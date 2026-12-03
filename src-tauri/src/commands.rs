@@ -31,7 +31,7 @@ use crate::types::hosts::{
 use crate::types::sessions::{
     HostKeyDecision, SessionConnectResult, SessionInfo, SessionState, SessionSummary,
 };
-use crate::types::settings::{AppSettings, LlmSettingsInput};
+use crate::types::settings::{AppSettings, LlmSettingsInput, LlmTestResult};
 use crate::types::terminal::{RawTerminalChunk, TerminalInfo};
 use crate::AppState;
 
@@ -69,6 +69,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "settings_update_llm",
     "settings_set_api_key",
     "settings_clear_api_key",
+    "settings_test_llm",
 ];
 
 // --- Hosts (contract §6.2, delivered in P1b) -------------------------------
@@ -295,9 +296,11 @@ pub async fn hosts_delete(host_id: String, state: State<'_, AppState>) -> Result
             sessions.drop_challenges_for_host(&host_id);
             sessions.remove_sessions_for_host(&host_id)
         };
-        // Deleting the host removes its sessions, so their conversations go too.
+        // Deleting the host removes its sessions, so their conversations,
+        // pending proposals and scope grants go too.
         for session_id in removed {
             state.ai.drop_session(&session_id);
+            state.approvals.clear_session(&session_id);
         }
     }
     let mut credentials = credential_lock(&state)?;
@@ -832,8 +835,10 @@ pub async fn session_close(
         let mut sessions = session_lock(&state)?;
         sessions.remove_session(&session_id)
     };
-    // Closing a session deletes its conversation and cancels any live run (§6.4).
+    // Closing a session deletes its conversation, cancels any live run and
+    // drops every pending proposal and scope grant (§6.4, §9.3).
     state.ai.drop_session(&session_id);
+    state.approvals.clear_session(&session_id);
     // Closing is idempotent: a session that is already gone is not an error, but
     // the connection must be dropped so the transport closes.
     if let Some(session) = removed {
@@ -928,9 +933,10 @@ pub async fn session_reconnect(
         sessions.remove_session(&session_id);
         was_connected
     };
-    // Reconnect produces a new session id; old history and authorizations die
-    // with the old one (§5.2, §6.4).
+    // Reconnect produces a new session id; old history, proposals and scope
+    // grants die with the old one (§5.2, §6.4, §9.3).
     state.ai.drop_session(&session_id);
+    state.approvals.clear_session(&session_id);
     if was_connected {
         record_connection(
             &state,
@@ -1280,6 +1286,31 @@ pub async fn ai_send_message(
     let run = state.ai.begin_run(&session_id, text)?;
     let handle = run.handle.clone();
 
+    // Tools are always enabled for real runs. The runtime carries the only
+    // execution path: approval service, live sessions and fail-closed audit.
+    let sessions = Arc::clone(&state.sessions);
+    let session_check = {
+        let sessions = Arc::clone(&sessions);
+        Arc::new(move |session_id: &str, host_id: &str| {
+            sessions
+                .lock()
+                .ok()
+                .and_then(|sessions| {
+                    sessions.get(session_id).map(|session| {
+                        session.state == SessionState::Connected && session.host_id == host_id
+                    })
+                })
+                .unwrap_or(false)
+        }) as crate::ai::SessionConnectedCheck
+    };
+    let tooling = crate::ai::ToolRuntime {
+        approvals: Arc::clone(&state.approvals),
+        session_connected: session_check,
+        executor: Arc::new(crate::ai::SshCommandExecutor { sessions }),
+        audit: state.audit_sink(),
+        host_id: info.host_id.clone(),
+    };
+
     tauri::async_runtime::spawn(crate::ai::run(crate::ai::RunInput {
         service: Arc::clone(&state.ai),
         session_id,
@@ -1295,8 +1326,10 @@ pub async fn ai_send_message(
             model: config.model,
             api_key: config.api_key,
             messages: Vec::new(),
+            tools: Vec::new(),
         },
         channel: on_event,
+        tooling: Some(tooling),
     }));
 
     Ok(handle)
@@ -1305,9 +1338,13 @@ pub async fn ai_send_message(
 #[tauri::command]
 #[specta::specta]
 pub async fn ai_cancel_run(run_id: String, state: State<'_, AppState>) -> Result<(), CommandError> {
-    // Cooperative: the run task stops at the next stream read and emits its own
-    // `runFinished(cancelled)`, so exactly one terminal event is produced.
-    state.ai.cancel(&run_id)
+    // Cooperative: the run task stops at the next stream read or approval wait
+    // and emits its own `runFinished(cancelled)`, so exactly one terminal event
+    // is produced. The run loop is also the only caller of
+    // `approvals.cancel_run`: resolving a proposal here would race the loop's
+    // own cancellation path, losing its `approvalResolved` event and audit row.
+    state.ai.cancel(&run_id)?;
+    Ok(())
 }
 
 /// Looks up a session without requiring it to be connected.
@@ -1374,19 +1411,138 @@ fn llm_request_config(state: &State<'_, AppState>) -> Result<LlmRequestConfig, C
 
 // --- Approval (contract §6.5, delivered in P2) -----------------------------
 
-/// Fail closed until the approval service exists.
+/// Applies a human decision to a stored proposal.
 ///
-/// It is deliberately impossible for this stub to return `approved`: callers must
-/// not be able to infer that a command was authorized while no native
-/// confirmation path exists.
+/// The proposal is re-read from the backend store; the webview cannot supply the
+/// command, risk or host. The session must still be connected, and an approval
+/// only wakes the run loop after the approval audit row has been written.
 #[tauri::command]
 #[specta::specta]
 pub async fn approval_decide(
     proposal_id: String,
     decision: ApprovalDecision,
+    state: State<'_, AppState>,
 ) -> Result<ApprovalResult, CommandError> {
-    let _ = (proposal_id, decision);
-    Err(CommandError::not_delivered("approval_decide"))
+    let proposal = state.approvals.proposal(&proposal_id).ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::ApprovalNotFound,
+            "该提议不存在或已失效，请刷新对话。",
+        )
+    })?;
+
+    {
+        let sessions = session_lock(&state)?;
+        let session = sessions.get(&proposal.session_id).ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::ApprovalNotFound,
+                "该提议所属会话已关闭，请刷新对话。",
+            )
+        })?;
+        if session.state != SessionState::Connected {
+            return Err(CommandError::new(
+                ErrorCode::ApprovalNotFound,
+                "该提议所属会话已断开，请重新连接后再试。",
+            ));
+        }
+    }
+
+    let host = host_snapshot(&state, &proposal.host_id)?;
+    let context = crate::approval::HostContext {
+        label: host.label,
+        host: host.host,
+        port: host.port,
+        username: host.username,
+    };
+    let result = match state
+        .approvals
+        .decide(&proposal_id, decision, &context)
+        .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            // Expiry and policy re-checks can change the proposal status before
+            // returning; mirror that into the conversation view so a reload
+            // does not show a live card for a dead proposal.
+            if let Some(snapshot) = state.approvals.proposal(&proposal_id) {
+                state
+                    .ai
+                    .update_proposal(&snapshot.session_id, &proposal_id, |stored| {
+                        stored.status = snapshot.status;
+                        stored.approval = snapshot.approval.clone();
+                    });
+            }
+            return Err(error);
+        }
+    };
+
+    state
+        .ai
+        .update_proposal(&proposal.session_id, &proposal_id, |stored| {
+            stored.status = match result.status {
+                crate::types::approval::ApprovalResultStatus::Approved => {
+                    crate::types::approval::ProposalStatus::Approved
+                }
+                crate::types::approval::ApprovalResultStatus::Denied => {
+                    crate::types::approval::ProposalStatus::Denied
+                }
+                crate::types::approval::ApprovalResultStatus::Expired => {
+                    crate::types::approval::ProposalStatus::Expired
+                }
+            };
+            if let Some(snapshot) = state.approvals.proposal(&proposal_id) {
+                stored.approval = snapshot.approval;
+            }
+        });
+
+    let outcome = match result.status {
+        crate::types::approval::ApprovalResultStatus::Approved => {
+            crate::types::audit::AuditOutcome::Approved
+        }
+        crate::types::approval::ApprovalResultStatus::Denied => {
+            crate::types::audit::AuditOutcome::Denied
+        }
+        crate::types::approval::ApprovalResultStatus::Expired => {
+            crate::types::audit::AuditOutcome::Expired
+        }
+    };
+    let entry = crate::audit::NewEntry {
+        kind: crate::types::audit::AuditKind::Approval,
+        actor: crate::types::audit::AuditActor::Human,
+        session_id: Some(&proposal.session_id),
+        host_id: Some(&proposal.host_id),
+        conversation_id: Some(&proposal.conversation_id),
+        proposal_id: Some(&proposal.proposal_id),
+        command: Some(&proposal.command),
+        risk_level: Some(proposal.risk.level),
+        capabilities: proposal.risk.capabilities.clone(),
+        decision: result.decision,
+        effective_scope: Some(result.effective_scope),
+        confirmed_by: result.confirmed_by,
+        exit_code: None,
+        duration_ms: None,
+        outcome,
+    };
+
+    // A repeated identical decision returns the stored result; only the first
+    // caller appends the approval row.
+    if state.approvals.claim_audit(&proposal_id) {
+        if result.status == crate::types::approval::ApprovalResultStatus::Approved {
+            // Fail closed: without the approval row there is no execution.
+            if let Err(error) = state.audit_sink().required(entry) {
+                state.approvals.block_after_audit_failure(&proposal_id);
+                return Err(error);
+            }
+        } else {
+            // A denial never executes; an audit failure must not turn it into a
+            // confusing success, so it is logged and the denial is still returned.
+            state.audit_sink().best_effort(entry);
+        }
+    }
+    // Release the run loop only after the audit row has been handled. For a
+    // denial this is a no-op when the waiter was already taken.
+    state.approvals.commit(&proposal_id);
+
+    Ok(result)
 }
 
 // --- Audit (contract §6.6, delivered in P2) --------------------------------
@@ -1417,7 +1573,7 @@ pub async fn audit_get(
 #[specta::specta]
 pub async fn audit_verify(state: State<'_, AppState>) -> Result<AuditVerification, CommandError> {
     let connection = database(&state)?;
-    crate::audit::store::verify(&connection, state.audit_keys.as_ref(), &state.audit_dir)
+    crate::audit::store::verify(&connection, state.audit_keys.as_deref(), &state.audit_dir)
         .map_err(audit_error)
 }
 
@@ -1505,6 +1661,35 @@ pub async fn settings_clear_api_key(
     settings_snapshot(&state)
 }
 
+/// Total budget for one self-test request (`contract.md` §6.6).
+const LLM_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Model connectivity self-test (`contract.md` §6.6).
+///
+/// Uses the **saved** configuration so a test can never run against form values
+/// the user has not committed. One minimal request goes through the same provider
+/// client as a real run; nothing is persisted, no conversation or audit row is
+/// created, and the preview is redacted and capped in `ai::provider::probe`.
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_test_llm(state: State<'_, AppState>) -> Result<LlmTestResult, CommandError> {
+    let config = llm_request_config(&state)?;
+    let probe = crate::ai::provider::probe(
+        config.provider,
+        &config.base_url,
+        &config.model,
+        config.api_key,
+    );
+    match tokio::time::timeout(LLM_TEST_TIMEOUT, probe).await {
+        Ok(Ok(result)) => Ok(result),
+        Ok(Err(error)) => Err(crate::ai::provider_error(error)),
+        Err(_) => Err(CommandError::new(
+            ErrorCode::Timeout,
+            "模型自检超时，请检查模型地址、网络或模型是否已加载。",
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1518,8 +1703,8 @@ mod tests {
 
     #[test]
     fn command_surface_matches_contract_v1_1() {
-        // 29 commands, `contract.md` §6.1.
-        assert_eq!(ALL_COMMANDS.len(), 29);
+        // 30 commands, `contract.md` §6.1.
+        assert_eq!(ALL_COMMANDS.len(), 30);
 
         let expected = [
             "hosts_list",
@@ -1551,36 +1736,15 @@ mod tests {
             "settings_update_llm",
             "settings_set_api_key",
             "settings_clear_api_key",
+            "settings_test_llm",
         ];
         assert_eq!(ALL_COMMANDS, expected);
     }
 
-    #[tokio::test]
-    async fn stub_commands_never_approve_and_never_execute() {
-        // The approval stub must be incapable of producing an affirmative result.
-        let denied = approval_decide("proposal".to_string(), ApprovalDecision::AllowOnce).await;
-        let error = denied.expect_err("approval stub must fail closed");
-        assert_eq!(error.code, crate::error::ErrorCode::Unavailable);
-
-        let scoped = approval_decide(
-            "proposal".to_string(),
-            ApprovalDecision::AllowConversationScope,
-        )
-        .await;
-        assert!(scoped.is_err(), "scope stub must fail closed");
-    }
-
-    /// P2 surfaces must keep failing closed even though P1b–P1d landed.
-    ///
-    /// Terminal, reconnect and approval commands now need a live session, a
-    /// Tauri `State` or both, which a unit test cannot construct. Their pure
-    /// logic lives in `ssh::terminal` / `ssh` and is covered there; the command
-    /// wiring is covered by the desktop smoke run.
-    #[tokio::test]
-    async fn the_approval_stub_still_fails_closed() {
-        let denied = approval_decide("proposal".to_string(), ApprovalDecision::AllowOnce).await;
-        assert!(denied.is_err(), "approval must fail closed until P2b");
-    }
+    // Approval command wiring needs a Tauri `State` (database, sessions, host
+    // row), which a unit test cannot construct. The state machine itself is
+    // covered in `approval::tests`; the command path is exercised by the
+    // desktop smoke run.
 
     // --- P1b host layer ---------------------------------------------------
     //

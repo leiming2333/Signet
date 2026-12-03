@@ -131,9 +131,10 @@ export function createHosts(options: {
       ) => {
         const record = get(hostId);
         assertKnownFields(credential, credential?.type === "password" ? ["type", "password"] : ["type", "passphrase"]);
+        if (typeof persist !== "boolean") throw commandError("invalidArgument", false, { field: "persist" });
         const matching = credential && ((record.authKind === "password" && credential.type === "password") ||
           (record.authKind === "privateKey" && credential.type === "privateKeyPassphrase"));
-        if (!matching || typeof persist !== "boolean") throw commandError("credentialInvalid");
+        if (!matching) throw commandError("credentialInvalid", false, { field: "credential" });
         // Inspect length synchronously, then retain ONLY booleans. No closure,
         // copy, event, result or field in records contains the input string.
         const length = credential.type === "password"

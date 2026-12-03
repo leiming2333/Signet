@@ -64,9 +64,9 @@ describe("target contract inventory", () => {
     expect(source).not.toContain("__TAURI_INVOKE__");
   });
 
-  it("covers exactly all 29 bindings commands and all 3 events in mock", () => {
+  it("covers exactly all 30 bindings commands and all 3 events in mock", () => {
     const runtime = createMockRuntime();
-    expect(entries("commands")).toHaveLength(29);
+    expect(entries("commands")).toHaveLength(30);
     expect(Object.keys(runtime.client.commands).sort()).toEqual(entries("commands").map((entry) => entry.name).sort());
     expect(Object.keys(runtime.client.events).sort()).toEqual(entries("events").map((entry) => entry.name).sort());
     for (const handler of Object.values(runtime.client.commands)) expect(typeof handler).toBe("function");
@@ -77,7 +77,7 @@ describe("target contract inventory", () => {
     const contract = readFileSync(resolve(root, "contract.md"), "utf8");
     const rows = [...contract.matchAll(/^\| `([a-z_]+)` \| (.*?) \|/gm)]
       .filter((row) => entries("commands").some((entry) => entry.wireName === row[1]));
-    expect(rows).toHaveLength(29);
+    expect(rows).toHaveLength(30);
     for (const entry of entries("commands")) {
       const row = rows.find((value) => value[1] === entry.wireName)!;
       const expected = [...row[2].matchAll(/`([^`]+)`/g)]
@@ -99,10 +99,10 @@ describe("target contract inventory", () => {
     expect([...module.matchAll(/^    "([a-z_]+)",$/gm)].map((match) => match[1]).sort()).toEqual(registered.sort());
   });
 
-  it("finds no new bare invoke; legacy api.ts is an explicit migration blocker", () => {
+  it("finds no bare invoke outside the generated bindings and runtime adapter", () => {
     const violations: string[] = [];
     for (const file of files(resolve(root, "src"))) {
-      if (file === bindingsFile || file === resolve(root, "src/lib/runtime/real.ts") || file === resolve(root, "src/lib/api.ts")) continue;
+      if (file === bindingsFile || file === resolve(root, "src/lib/runtime/real.ts")) continue;
       const tree = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, file.endsWith("tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
       const visit = (node: ts.Node) => {
         if (ts.isImportDeclaration(node) && node.moduleSpecifier.getText(tree).includes("@tauri-apps/api/core") && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
@@ -113,7 +113,6 @@ describe("target contract inventory", () => {
       visit(tree);
     }
     expect(violations).toEqual([]);
-    expect(readFileSync(resolve(root, "src/lib/api.ts"), "utf8")).toContain("invoke");
   });
 
   it("keeps new runtime sources free of execution, persistence and raw console sinks", () => {
@@ -129,10 +128,41 @@ describe("target contract inventory", () => {
     }
   });
 
-  it("keeps the real adapter gated until the backend contract is delivered", () => {
+  it("opens the real adapter only after every contract command is delivered", () => {
     const real = readFileSync(resolve(root, "src/lib/runtime/real.ts"), "utf8");
-    expect(real).toContain("REAL_CONTRACT_READY: boolean = false");
+    expect(real).toContain("REAL_CONTRACT_READY: boolean = true");
     // A failing-closed adapter must not fall back to mock behind the caller's back.
     expect(real).not.toContain("createMockRuntime");
+    // A ready gate with an undelivered command would still return `unavailable`
+    // at runtime; keep the two lists identical.
+    const block = real.slice(
+      real.indexOf("const DELIVERED_COMMANDS"),
+      real.indexOf("const DELIVERED_EVENTS"),
+    );
+    const delivered = [...block.matchAll(/^  "([a-zA-Z]+)",$/gm)]
+      .map((match) => match[1])
+      .sort();
+    expect(delivered).toEqual(entries("commands").map((entry) => entry.name).sort());
+  });
+
+  it("keeps a strict production CSP and a separate dev CSP in tauri.conf.json", () => {
+    // Red line #14: `csp: null` blocks release and must never come back.
+    const config = JSON.parse(readFileSync(resolve(root, "src-tauri/tauri.conf.json"), "utf8")) as {
+      app: { security: { csp: Record<string, string> | null; devCsp?: Record<string, string> | null } };
+    };
+    const { csp, devCsp } = config.app.security;
+    expect(csp).not.toBeNull();
+    expect(csp?.["default-src"]).toBe("'self'");
+    expect(csp?.["script-src"]).toBe("'self'");
+    expect(csp?.["script-src"] ?? "").not.toMatch(/unsafe-(inline|eval)/);
+    expect(csp?.["connect-src"]).toContain("ipc:");
+    expect(csp?.["connect-src"]).toContain("http://ipc.localhost");
+    expect(csp?.["connect-src"] ?? "").not.toContain("ws:");
+    expect(csp?.["object-src"]).toBe("'none'");
+    expect(csp?.["frame-ancestors"]).toBe("'none'");
+    // Dev needs Vite HMR websockets and inline preamble scripts; prod must not.
+    expect(devCsp).not.toBeNull();
+    expect(devCsp?.["connect-src"]).toContain("ws://localhost:1420");
+    expect(devCsp?.["script-src"]).toContain("unsafe-inline");
   });
 });
