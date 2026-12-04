@@ -201,6 +201,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  position: relative;
   background: var(--surface-0, #0a0d13);
 }
 
@@ -240,6 +241,34 @@
 
 .workspace-terminal-host .xterm {
   height: 100%;
+}
+
+.terminal-paste-confirm {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 20;
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  border-radius: 10px;
+  background: #1b1508;
+  color: #fde68a;
+  font-size: 12px;
+  line-height: 1.5;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+}
+
+.terminal-paste-confirm p {
+  margin: 0;
+}
+
+.terminal-paste-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 /* --- chat ---------------------------------------------------------------- */

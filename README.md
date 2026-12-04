@@ -89,7 +89,7 @@ $env:VITE_BACKEND_MODE = "real"
 pnpm dev
 ```
 
-当前 real 模式 30 个契约命令**全部交付**（`REAL_CONTRACT_READY = true`），数据真实写入 `%APPDATA%\com.sshai.app\sshai.db`（主机元数据、`known_hosts`、`audit_entries` 与 `settings` 表）与同目录的 `audit.head` 锚点，不会自动降级到 mock。real 模式下连接工作区需要输入密码 / 私钥口令（默认只保留在本次进程内，可勾选保存到系统钥匙串），未知主机要核对指纹后才会信任，终端输出是真实 PTY 字节；传输断开后进入断线态并可手动重连，旧提议与范围授权同时作废；审计页显示真实的 connection / proposal / approval / execution 记录并可校验哈希链；设置页的模型配置真实落盘，API Key 只写系统钥匙串、只回读「已配置/未配置」，保存后可点「测试连接」发一次最小自检请求并显示往返耗时与脱敏预览（不写对话或审计）。配置好模型后 AI 面板可流式对话并支持「停止」；模型可以发起工具调用，但每个调用都先变成审批卡片上的提议，点击批准后会弹出 **Rust 原生系统确认框**，确认后才由后端在独立 exec channel 上执行并把脱敏结果回填给模型。高危与严重命令不提供「本对话同类」按钮；批准路径的审计写入失败时不会执行。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
+当前 real 模式 30 个契约命令**全部交付**（`REAL_CONTRACT_READY = true`），数据真实写入 `%APPDATA%\com.sshai.app\sshai.db`（主机元数据、`known_hosts`、`audit_entries` 与 `settings` 表）与同目录的 `audit.head` 锚点，不会自动降级到 mock。real 模式下连接工作区需要输入密码 / 私钥口令（默认只保留在本次进程内，可勾选保存到系统钥匙串），未知主机要核对指纹后才会信任，终端输出是真实 PTY 字节；传输断开后进入断线态并可手动重连，旧提议与范围授权同时作废；审计页显示真实的 connection / proposal / approval / execution 记录并可校验哈希链；设置页的模型配置真实落盘，API Key 只写系统钥匙串、只回读「已配置/未配置」，保存后可点「测试连接」发一次最小自检请求并显示往返耗时与脱敏预览（不写对话或审计），页面还显示只读的策略版本与审计主密钥状态。配置好模型后 AI 面板可流式对话并支持「停止」；模型可以发起工具调用，但每个调用都先变成审批卡片上的提议，点击批准后会弹出 **Rust 原生系统确认框**，确认后才由后端在独立 exec channel 上执行并把脱敏结果回填给模型。高危与严重命令不提供「本对话同类」按钮；批准路径的审计写入失败时不会执行。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
 
 前端验证：
 
@@ -171,7 +171,7 @@ src-tauri/
 ## 已知边界
 
 - Rust 侧命令面 30 个全部注册并交付：主机存储、SSH 会话、PTY、审计链、设置、AI 文本对话、工具调用、审批与原生确认、模型自检都是真实实现。`REAL_CONTRACT_READY = true`，`DELIVERED_COMMANDS` 与 bindings 命令清单由契约测试锁定一致。
-- 主应用的主机页在 real 模式可用（真实落盘）；连接工作区在 real 模式可建立真实 SSH 会话与真实终端（原始字节直通 xterm，1 MiB 背压窗口）。远端 EOF、ack 超时或 detach 后终端关闭并禁用输入，不自动重连。旧原型文件（`AppPrototype.tsx` / `lib/api.ts` / `ConnectPanel.tsx` / 旧 `TerminalView.tsx`）已删除，裸 `invoke` 扫描没有豁免项。
+- 主应用的主机页在 real 模式可用（真实落盘）；连接工作区在 real 模式可建立真实 SSH 会话与真实终端（原始字节直通 xterm，1 MiB 背压窗口）。含换行或超过 4 KiB 的粘贴会先要求确认，确认前不写入 PTY。远端 EOF、ack 超时或 detach 后终端关闭并禁用输入，不自动重连。旧原型文件（`AppPrototype.tsx` / `lib/api.ts` / `ConnectPanel.tsx` / 旧 `TerminalView.tsx`）已删除，裸 `invoke` 扫描没有豁免项。
 - AI 工具调用链路：模型在流式回复里发起工具调用 → 后端策略引擎评估风险与能力标签并生成提议（高危/严重命令不提供范围授权）→ 审批卡片只渲染后端返回的 `allowedDecisions` → 批准后弹 Rust 原生系统确认框（同一时间只允许一个，取消即拒绝）→ 执行前复算提议状态、命令哈希、策略、会话代际与 120 秒窗口 → 独立 exec channel 执行（60 秒超时、64 KiB 输出上限）→ 脱敏结果回填模型。提议、审批、执行启动的审计写入失败都会失败关闭；执行结束审计是 best effort。增量按 30 ms / 2 KiB 合并并脱敏，取消后不写入 assistant 消息。
 - 密码与私钥口令默认只保存在内存中；用户显式勾选「保存到系统钥匙串」后才写入操作系统凭据管理器，可通过 `hosts_credentials_clear` 或删除主机清除。私钥内容永不进入 webview，只传路径与口令。认证失败或钥匙串读取失败时凭据对话框保持打开，可直接覆盖旧值；钥匙串读写失败按 `credentialStoreUnavailable` 失败关闭，不会静默降级并声称已保存。
 - 审计链的**主密钥**在系统钥匙串（Windows 凭据管理器，服务 `com.sshai.app` / 账户 `audit-master-v1`）；钥匙串不可用时审计写入停用、`audit_verify` 返回 `keyAvailable: false`，手工终端仍可用。审计只追加（SQLite 触发器拒绝 UPDATE/DELETE），没有编辑或删除入口。

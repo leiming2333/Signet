@@ -317,6 +317,7 @@ type CommandError = {
 - `terminal_attach` 在已连接的 SSH 会话上打开 PTY，终端类型 `xterm-256color`。一个会话同时只能有一个 PTY attachment。
 - `terminal_attach` 的 `output` 是本次 attachment 专用的通道。通道断开或 `terminal_detach` 后，后端停止读取并关闭 shell，但保留 SSH 会话供 AI 工具使用。
 - `terminal_write` 只接受人类键入或粘贴的文本，不做命令解析，不执行命令。后端按 UTF-8 字节数校验 64 KiB 上限。
+- 前端在转发 xterm `onData` 前，对含换行或超过 4 KiB 的单次输入要求二次确认；确认前不写入 PTY。这是人工输入路径的防误触，不是命令策略，也不改变后端只做长度校验的边界。
 - `terminal_resize` 只调整 PTY 尺寸；后端对 cols/rows 做下限和上限 clamp。
 - `terminal_ack` 的 `bytes` 是累计确认字节数。后端把大于已发送量的值截断到已发送量；旧 ack 不报错。
 - 终端输出不重放。重新 attach 后只显示新输出，前端负责提示“终端已重新连接”。
@@ -772,7 +773,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 3) 提交 dummy API Key → 状态变「已配置」，输入框立即清空；
 4) 「清除已保存密钥」→ 回到「未配置」。
 
-未完成：LLM 实际调用与连通性测试（P3）、设置页不显示 `policyVersion` 与 `auditKeyStatus` 的只读状态（后端已提供，前端未渲染）。
+未完成：无。原列两项已补齐：LLM 实际调用与自检在 P3 / §14.17 完成；设置页在 2026-12-03 增加只读「安全状态」区块，展示 `policyVersion` 与 `auditKeyStatus`，不可用状态下明确说明 AI 工具会被阻止、手工终端仍可用。
 
 ### 14.13 P3 AI 流式对话（2026-11-29）
 

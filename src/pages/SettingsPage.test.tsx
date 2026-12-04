@@ -155,4 +155,24 @@ describe("SettingsPage", () => {
     expect(screen.getByRole("button", { name: "测试连接" })).toBeDisabled();
     expect(screen.getByText(/有未保存的修改/)).toBeInTheDocument();
   });
+
+  it("shows the backend policy version and audit key status read-only", async () => {
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    expect(await screen.findByText("mock-policy-v1")).toBeInTheDocument();
+    expect(screen.getByText("可用")).toBeInTheDocument();
+    // No controls: the frontend cannot rotate the key or edit the policy here.
+    expect(screen.queryByRole("button", { name: /策略|审计/ })).not.toBeInTheDocument();
+  });
+
+  it("explains that an unavailable audit key blocks AI tools but not the terminal", async () => {
+    runtime.controls?.setFaults({ auditKeyUnavailable: true });
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    expect(await screen.findByText("不可用")).toBeInTheDocument();
+    expect(screen.getByText(/AI 工具执行会被阻止/)).toBeInTheDocument();
+    expect(screen.getByText(/手工终端仍可使用/)).toBeInTheDocument();
+  });
 });

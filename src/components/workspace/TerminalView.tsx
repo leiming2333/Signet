@@ -1,9 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 
 import type { BackendClient } from "../../lib/runtime/types";
+import {
+  TERMINAL_PASTE_CONFIRM_BYTES,
+  isMultilineTerminalPaste,
+  terminalPasteByteLength,
+  terminalPasteLineCount,
+} from "../../lib/terminal-paste";
 
 type Props = {
   client: BackendClient;
@@ -35,6 +41,29 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
   const callbacks = useRef({ onDetached, onError });
   callbacks.current = { onDetached, onError };
 
+  /**
+   * A multi-line paste stays in a ref until the user confirms it. Only the line
+   * count reaches React state, so the pasted text never becomes render state.
+   */
+  const [pendingPaste, setPendingPaste] = useState<{ lines: number; bytes: number; multiline: boolean } | null>(null);
+  const pendingPasteRef = useRef<string | null>(null);
+  const sendRef = useRef<((data: string) => void) | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+
+  const confirmPaste = () => {
+    const data = pendingPasteRef.current;
+    pendingPasteRef.current = null;
+    setPendingPaste(null);
+    if (data) sendRef.current?.(data);
+    requestAnimationFrame(() => termRef.current?.focus());
+  };
+
+  const cancelPaste = () => {
+    pendingPasteRef.current = null;
+    setPendingPaste(null);
+    requestAnimationFrame(() => termRef.current?.focus());
+  };
+
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -58,6 +87,9 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(container);
+    termRef.current = term;
+    pendingPasteRef.current = null;
+    setPendingPaste(null);
 
     let disposed = false;
     let attached = false;
@@ -114,7 +146,7 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
     };
     void attach();
 
-    const dataSubscription = term.onData((data) => {
+    const send = (data: string) => {
       // `disabledRef` is read per keystroke, so input can be gated without
       // tearing down the attachment and losing the backend flow window.
       if (!attached || disabledRef.current) return;
@@ -122,6 +154,22 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
       void client.commands.terminalWrite(sessionId, data).catch((error) => {
         if (!disposed) callbacks.current.onError(error);
       });
+    };
+    sendRef.current = send;
+
+    const dataSubscription = term.onData((data) => {
+      if (!attached || disabledRef.current) return;
+      // While a paste is waiting for confirmation, ignore anything else so the
+      // held chunk cannot be bypassed by typing or a second paste.
+      if (pendingPasteRef.current !== null) return;
+      const multiline = isMultilineTerminalPaste(data);
+      const bytes = terminalPasteByteLength(data);
+      if (multiline || bytes > TERMINAL_PASTE_CONFIRM_BYTES) {
+        pendingPasteRef.current = data;
+        setPendingPaste({ lines: multiline ? terminalPasteLineCount(data) : 0, bytes, multiline });
+        return;
+      }
+      send(data);
     });
 
     const resizeSubscription = term.onResize(({ cols, rows }) => {
@@ -140,6 +188,9 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
 
     return () => {
       disposed = true;
+      pendingPasteRef.current = null;
+      sendRef.current = null;
+      termRef.current = null;
       observer.disconnect();
       dataSubscription.dispose();
       resizeSubscription.dispose();
@@ -148,5 +199,35 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
     };
   }, [client, sessionId]);
 
-  return <div className="workspace-terminal-host" ref={containerRef} aria-label="终端" />;
+  const pasteSize = pendingPaste && pendingPaste.bytes >= 1024
+    ? `（约 ${Math.ceil(pendingPaste.bytes / 1024)} KiB）`
+    : "";
+
+  return (
+    <>
+      <div className="workspace-terminal-host" ref={containerRef} aria-label="终端" />
+      {pendingPaste && (
+        <div
+          className="terminal-paste-confirm"
+          role="alertdialog"
+          aria-modal="false"
+          aria-label="确认粘贴"
+        >
+          <p>
+            {pendingPaste.multiline
+              ? `粘贴内容包含 ${pendingPaste.lines} 行${pasteSize}，确认后会立即发送到远端终端，可能直接执行命令。`
+              : `粘贴内容${pasteSize}，确认后会立即发送到远端终端。`}
+          </p>
+          <div className="terminal-paste-actions">
+            <button type="button" className="ghost-button small" autoFocus onClick={cancelPaste}>
+              取消粘贴
+            </button>
+            <button type="button" className="primary-button small" onClick={confirmPaste}>
+              确认粘贴
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }

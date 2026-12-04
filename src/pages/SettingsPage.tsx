@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { LlmProvider, LlmSettingsInput, LlmTestResult } from "../bindings";
+import type { AuditKeyStatus, LlmProvider, LlmSettingsInput, LlmTestResult } from "../bindings";
 import SegmentedControl from "../components/common/SegmentedControl";
 import { toErrorView, type ErrorView } from "../lib/errors";
 import { PROVIDER_PROFILES, isPresetModel, presetsFor } from "../lib/settings/model-presets";
@@ -33,6 +33,8 @@ export default function SettingsPage() {
   const [baseUrl, setBaseUrl] = useState(PROVIDER_PROFILES.ollama.defaultBaseUrl);
   const [model, setModel] = useState("");
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [policyVersion, setPolicyVersion] = useState("");
+  const [auditKeyStatus, setAuditKeyStatus] = useState<AuditKeyStatus>("unavailable");
   const [modelTouched, setModelTouched] = useState(false);
   const [busy, setBusy] = useState(false);
   /** Configuration the backend actually stores; the self-test uses only this. */
@@ -62,6 +64,8 @@ export default function SettingsPage() {
         setBaseUrl(settings.llm.baseUrl);
         setModel(settings.llm.model);
         setApiKeyConfigured(settings.llm.apiKeyConfigured);
+        setPolicyVersion(settings.policyVersion);
+        setAuditKeyStatus(settings.auditKeyStatus);
         setSaved({
           provider: settings.llm.provider,
           baseUrl: settings.llm.baseUrl,
@@ -126,6 +130,8 @@ export default function SettingsPage() {
       const input: LlmSettingsInput = { provider, baseUrl: baseUrl.trim(), model: model.trim() };
       const settings = await client.commands.settingsUpdateLlm(input);
       setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      setPolicyVersion(settings.policyVersion);
+      setAuditKeyStatus(settings.auditKeyStatus);
       // Mirror the stored (trimmed) values so "unsaved changes" reflects reality.
       setProvider(settings.llm.provider);
       setBaseUrl(settings.llm.baseUrl);
@@ -178,6 +184,8 @@ export default function SettingsPage() {
     try {
       const settings = await client.commands.settingsSetApiKey(value);
       setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      setPolicyVersion(settings.policyVersion);
+      setAuditKeyStatus(settings.auditKeyStatus);
       setNotice("API Key 已提交。页面不会回读或显示它。");
     } catch (reason) {
       setError(toErrorView(reason));
@@ -196,6 +204,8 @@ export default function SettingsPage() {
     try {
       const settings = await client.commands.settingsClearApiKey();
       setApiKeyConfigured(settings.llm.apiKeyConfigured);
+      setPolicyVersion(settings.policyVersion);
+      setAuditKeyStatus(settings.auditKeyStatus);
       setNotice("已清除保存的 API Key。");
     } catch (reason) {
       setError(toErrorView(reason));
@@ -421,7 +431,22 @@ export default function SettingsPage() {
           </div>
 
           <p className="dialog-note" role="note">
-            远端模型的使用会产生数据外发。SSHAI 不会默认开启遥测；模型请求内容仍受审批与脱敏规则约束，但这些能力在 Rust 侧尚未实现。
+            远端模型的使用会产生数据外发。SSHAI 不会默认开启遥测；对话内容会发送给所选提供方，工具调用仍需逐项审批，执行结果在回填模型前脱敏。
+          </p>
+        </section>
+
+        <section className="panel settings-panel" aria-label="安全状态">
+          <h2>安全状态</h2>
+          <p className="settings-key-status" role="status">
+            策略版本：<strong>{policyVersion || "未知"}</strong>
+          </p>
+          <p className="settings-key-status" role="status">
+            审计主密钥：<strong>{auditKeyStatus === "available" ? "可用" : "不可用"}</strong>
+          </p>
+          <p className="dialog-note" role="note">
+            {auditKeyStatus === "available"
+              ? "审批通过的工具调用会写入审计链；审计写入失败时执行会失败关闭，不会静默绕过。"
+              : "审计主密钥不可用：AI 工具执行会被阻止并返回 auditKeyUnavailable；手工终端仍可使用。"}
           </p>
         </section>
       </div>
