@@ -1,4 +1,4 @@
-﻿import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+﻿import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -168,15 +168,38 @@ describe("HostsPage", () => {
     expect(within(connectedCard).getByText("已连接")).toBeInTheDocument();
 
     runtime.controls?.disconnect(accepted.session.sessionId);
-    await act(async () => {
-      await useHostsStore.getState().load();
-    });
-
     const disconnectedCard = screen.getByRole("article", { name: "主机 测试主机" });
-    expect(within(disconnectedCard).getByText("已断开")).toBeInTheDocument();
+    await waitFor(() => expect(within(disconnectedCard).getByText("已断开")).toBeInTheDocument());
     expect(within(disconnectedCard).queryByRole("button", { name: /重连/ })).not.toBeInTheDocument();
     // Reconnect is a manual action inside the workspace, never an automatic one.
     expect(within(disconnectedCard).getByText(/凭据在工作区输入/)).toBeInTheDocument();
+  });
+
+  it("filters hosts by label, address or username without touching the backend", async () => {
+    const user = userEvent.setup();
+    await runtime.client.commands.hostsCreate({ ...baseInput, label: "生产", host: "prod.example", username: "deploy" });
+    await runtime.client.commands.hostsCreate({ ...baseInput, label: "测试", host: "test.example", username: "tester" });
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("article", { name: "主机 生产" });
+    expect(screen.getByRole("article", { name: "主机 测试" })).toBeInTheDocument();
+
+    const search = screen.getByLabelText("搜索主机");
+    await user.type(search, "prod");
+    expect(screen.getByRole("article", { name: "主机 生产" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "主机 测试" })).not.toBeInTheDocument();
+    expect(screen.getByText("1 / 2 台主机")).toBeInTheDocument();
+
+    await user.clear(search);
+    await user.type(search, "tester");
+    expect(screen.getByRole("article", { name: "主机 测试" })).toBeInTheDocument();
+    expect(screen.queryByRole("article", { name: "主机 生产" })).not.toBeInTheDocument();
+
+    await user.clear(search);
+    await user.type(search, "missing");
+    expect(screen.getByRole("heading", { name: "没有匹配的主机" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "清除搜索" }));
+    expect(screen.getByRole("article", { name: "主机 生产" })).toBeInTheDocument();
+    expect(screen.getByRole("article", { name: "主机 测试" })).toBeInTheDocument();
   });
 
   it("closes a live session from the host card without deleting the host", async () => {

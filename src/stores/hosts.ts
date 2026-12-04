@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import type { HostDetail, HostInput, HostSummary } from "../bindings";
+import type { HostConnection, HostDetail, HostInput, HostSummary, SessionStatusEvent } from "../bindings";
 import { commandError, toErrorView, type ErrorView } from "../lib/errors";
 import type { BackendClient } from "../lib/runtime/types";
 import { useRuntimeStore } from "./runtime";
@@ -23,6 +23,7 @@ type HostsState = {
   remove: (hostId: string) => Promise<boolean>;
   clearCredential: (hostId: string) => Promise<boolean>;
   closeSession: (hostId: string, sessionId: string) => Promise<boolean>;
+  applySessionStatus: (event: SessionStatusEvent) => void;
   loadDetail: (hostId: string) => Promise<HostDetail | null>;
   clearError: () => void;
   reset: () => void;
@@ -46,6 +47,29 @@ function currentClient(): BackendClient {
 function summaryOf(detail: HostDetail): HostSummary {
   const { keyPath: _keyPath, createdAt: _createdAt, ...summary } = detail;
   return summary;
+}
+
+/**
+ * Session events only carry the session state; host metadata stays as loaded.
+ * `closed` means the host has no session at all, so its id is dropped.
+ */
+function connectionFromSession(event: SessionStatusEvent): HostConnection {
+  const state: HostConnection["state"] =
+    event.state === "connecting" || event.state === "reconnecting"
+      ? "connecting"
+      : event.state === "connected"
+        ? "connected"
+        : event.state === "disconnected"
+          ? "disconnected"
+          : event.state === "failed"
+            ? "failed"
+            : "idle";
+  return {
+    state,
+    sessionId: state === "idle" ? null : event.sessionId,
+    errorCode: event.error?.code ?? null,
+    errorMessage: event.error?.message ?? null,
+  };
 }
 
 /**
@@ -190,6 +214,28 @@ export const useHostsStore = create<HostsState>()((set, get) => {
         set({ error: toErrorView(reason) });
         return null;
       }
+    },
+
+    applySessionStatus(event) {
+      const current = get().hosts;
+      const index = current.findIndex((host) => host.hostId === event.hostId);
+      if (index < 0) return;
+      const host = current[index];
+      const currentId = host.connection.sessionId;
+      const announcesLiveSession = event.state === "connecting" || event.state === "reconnecting" || event.state === "connected";
+      // A late `closed`/`disconnected` event from a replaced session must not
+      // overwrite the new session that is already shown for this host.
+      if (currentId && currentId !== event.sessionId && !announcesLiveSession) return;
+      const connection = connectionFromSession(event);
+      if (
+        host.connection.state === connection.state &&
+        host.connection.sessionId === connection.sessionId &&
+        host.connection.errorCode === connection.errorCode &&
+        host.connection.errorMessage === connection.errorMessage
+      ) return;
+      set((state) => ({
+        hosts: state.hosts.map((item) => (item.hostId === event.hostId ? { ...item, connection } : item)),
+      }));
     },
 
     clearError() {

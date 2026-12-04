@@ -171,7 +171,7 @@ src-tauri/
 ## 已知边界
 
 - Rust 侧命令面 30 个全部注册并交付：主机存储、SSH 会话、PTY、审计链、设置、AI 文本对话、工具调用、审批与原生确认、模型自检都是真实实现。`REAL_CONTRACT_READY = true`，`DELIVERED_COMMANDS` 与 bindings 命令清单由契约测试锁定一致。
-- 主应用的主机页在 real 模式可用（真实落盘）：已连接主机可在卡片上「断开」（走 `session_close`），会话关闭后回到未连接状态，不在主机页自动重连；连接工作区在 real 模式可建立真实 SSH 会话与真实终端（原始字节直通 xterm，1 MiB 背压窗口）。含换行或超过 4 KiB 的粘贴会先要求确认，确认前不写入 PTY。远端 EOF、ack 超时或 detach 后终端关闭并禁用输入，不自动重连。旧原型文件（`AppPrototype.tsx` / `lib/api.ts` / `ConnectPanel.tsx` / 旧 `TerminalView.tsx`）已删除，裸 `invoke` 扫描没有豁免项。
+- 主应用的主机页在 real 模式可用（真实落盘）：已连接主机可在卡片上「断开」（走 `session_close`），会话关闭后回到未连接状态，不在主机页自动重连；主机列表支持按名称 / 地址 / 用户名本地过滤，连接状态随 `session-status` 实时更新。连接工作区在 real 模式可建立真实 SSH 会话与真实终端（原始字节直通 xterm，1 MiB 背压窗口）。含换行或超过 4 KiB 的粘贴会先要求确认，确认前不写入 PTY。远端 EOF、ack 超时或 detach 后终端关闭并禁用输入，不自动重连。旧原型文件（`AppPrototype.tsx` / `lib/api.ts` / `ConnectPanel.tsx` / 旧 `TerminalView.tsx`）已删除，裸 `invoke` 扫描没有豁免项。
 - AI 工具调用链路：模型在流式回复里发起工具调用 → 后端策略引擎评估风险与能力标签并生成提议（高危/严重命令不提供范围授权）→ 审批卡片只渲染后端返回的 `allowedDecisions` → 批准后弹 Rust 原生系统确认框（同一时间只允许一个，取消即拒绝）→ 执行前复算提议状态、命令哈希、策略、会话代际与 120 秒窗口 → 独立 exec channel 执行（60 秒超时、64 KiB 输出上限）→ 脱敏结果回填模型。提议、审批、执行启动的审计写入失败都会失败关闭；执行结束审计是 best effort。增量按 30 ms / 2 KiB 合并并脱敏，取消后不写入 assistant 消息。
 - 密码与私钥口令默认只保存在内存中；用户显式勾选「保存到系统钥匙串」后才写入操作系统凭据管理器，可通过主机卡片的「清除凭据」、`hosts_credentials_clear` 或删除主机清除。私钥内容永不进入 webview，只传路径与口令。认证失败或钥匙串读取失败时凭据对话框保持打开，可直接覆盖旧值；钥匙串读写失败按 `credentialStoreUnavailable` 失败关闭，不会静默降级并声称已保存。
 - 审计链的**主密钥**在系统钥匙串（Windows 凭据管理器，服务 `com.sshai.app` / 账户 `audit-master-v1`）；钥匙串不可用时审计写入停用、`audit_verify` 返回 `keyAvailable: false`，手工终端仍可用。审计只追加（SQLite 触发器拒绝 UPDATE/DELETE），没有编辑或删除入口。

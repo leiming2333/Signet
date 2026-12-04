@@ -63,15 +63,45 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
   const [clearTarget, setClearTarget] = useState<HostSummary | null>(null);
   const [closeTarget, setCloseTarget] = useState<HostSummary | null>(null);
   const [detailHostId, setDetailHostId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
 
   useEffect(() => {
     if (runtime) void load();
   }, [runtime, load]);
 
+  // HOST-01: the card state follows `session-status` instead of only refreshing
+  // on mount. The listener is page-scoped and removed on unmount.
+  useEffect(() => {
+    const client = runtime?.client;
+    if (!client) return;
+    let active = true;
+    let stop: (() => void) | null = null;
+    void client.events.sessionStatus
+      .listen((event) => {
+        if (active) useHostsStore.getState().applySessionStatus(event);
+      })
+      .then((unlisten) => {
+        if (active) stop = unlisten;
+        else unlisten();
+      })
+      .catch(() => {
+        // Without the feed the list still refreshes on mount and after mutations.
+      });
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, [runtime]);
+
   const runtimeReady = runtimeStatus === "ready" && runtime !== null;
   const busy = mutation !== null;
   const connectedCount = hosts.filter((host) => host.connection.state === "connected").length;
   const configuredCount = hosts.filter((host) => host.credential.configured).length;
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredHosts = normalizedQuery
+    ? hosts.filter((host) =>
+        [host.label, host.host, host.username].some((value) => value.toLowerCase().includes(normalizedQuery)))
+    : hosts;
 
   const openCreate = () => {
     clearError();
@@ -212,33 +242,56 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
               <span className="collection-kicker">主机目录</span>
               <h2>你的连接</h2>
             </div>
-            <span className="collection-count">{hosts.length} 台主机</span>
+            <span className="collection-count">
+              {normalizedQuery ? `${filteredHosts.length} / ${hosts.length} 台主机` : `${hosts.length} 台主机`}
+            </span>
           </div>
-          <ul className="host-list">
-            {hosts.map((host) => (
-              <li key={host.hostId}>
-                <HostCard
-                  host={host}
-                  busy={busy}
-                  loadingDetail={detailHostId === host.hostId}
-                  onEdit={() => void openEdit(host)}
-                  onConnect={() => onOpenWorkspace(host)}
-                  onDelete={() => {
-                    clearError();
-                    setDeleteTarget(host);
-                  }}
-                  onClearCredential={() => {
-                    clearError();
-                    setClearTarget(host);
-                  }}
-                  onCloseSession={() => {
-                    clearError();
-                    setCloseTarget(host);
-                  }}
-                />
-              </li>
-            ))}
-          </ul>
+          <label className="field hosts-search">
+            <span>搜索主机</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="按名称、地址或用户名筛选"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          {filteredHosts.length === 0 ? (
+            <section className="panel empty-panel">
+              <h2>没有匹配的主机</h2>
+              <p>没有名称、地址或用户名包含「{query.trim()}」的主机。搜索只在本页过滤，不会连接或读取远端。</p>
+              <button type="button" className="ghost-button" onClick={() => setQuery("")}>
+                清除搜索
+              </button>
+            </section>
+          ) : (
+            <ul className="host-list">
+              {filteredHosts.map((host) => (
+                <li key={host.hostId}>
+                  <HostCard
+                    host={host}
+                    busy={busy}
+                    loadingDetail={detailHostId === host.hostId}
+                    onEdit={() => void openEdit(host)}
+                    onConnect={() => onOpenWorkspace(host)}
+                    onDelete={() => {
+                      clearError();
+                      setDeleteTarget(host);
+                    }}
+                    onClearCredential={() => {
+                      clearError();
+                      setClearTarget(host);
+                    }}
+                    onCloseSession={() => {
+                      clearError();
+                      setCloseTarget(host);
+                    }}
+                  />
+                </li>
+              ))}
+            </ul>
+          )}
           <aside className="security-callout">
             <span className="security-callout-icon" aria-hidden="true">✦</span>
             <div>

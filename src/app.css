@@ -458,6 +458,7 @@
 
 .host-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin-top: 16px;
@@ -1535,6 +1536,11 @@ body {
   border-radius: 999px;
   font-family: var(--mono);
   font-size: 10px;
+}
+
+.hosts-search {
+  max-width: 380px;
+  margin: 0 0 16px;
 }
 
 .host-list {
