@@ -54,12 +54,14 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
   const update = useHostsStore((state) => state.update);
   const remove = useHostsStore((state) => state.remove);
   const clearCredential = useHostsStore((state) => state.clearCredential);
+  const closeSession = useHostsStore((state) => state.closeSession);
   const loadDetail = useHostsStore((state) => state.loadDetail);
   const clearError = useHostsStore((state) => state.clearError);
 
   const [editor, setEditor] = useState<{ host: HostDetail | null } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HostSummary | null>(null);
   const [clearTarget, setClearTarget] = useState<HostSummary | null>(null);
+  const [closeTarget, setCloseTarget] = useState<HostSummary | null>(null);
   const [detailHostId, setDetailHostId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -107,6 +109,23 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
     const ok = await clearCredential(clearTarget.hostId);
     if (ok) {
       setClearTarget(null);
+      clearError();
+    }
+  };
+
+  const confirmClose = async () => {
+    if (!closeTarget) return;
+    // Re-read the live session id: the dialog must never close a stale session
+    // that was already replaced while the confirmation was open.
+    const host = useHostsStore.getState().hosts.find((item) => item.hostId === closeTarget.hostId);
+    const sessionId = host?.connection.sessionId;
+    if (!sessionId) {
+      setCloseTarget(null);
+      return;
+    }
+    const ok = await closeSession(host.hostId, sessionId);
+    if (ok) {
+      setCloseTarget(null);
       clearError();
     }
   };
@@ -212,6 +231,10 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
                     clearError();
                     setClearTarget(host);
                   }}
+                  onCloseSession={() => {
+                    clearError();
+                    setCloseTarget(host);
+                  }}
                 />
               </li>
             ))}
@@ -224,7 +247,7 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
             </div>
           </aside>
           <p className="hosts-footnote">
-            点「连接」进入工作区。建立会话前会先要求确认主机指纹；凭据在工作区输入，不在本页收集；已保存的凭据可从卡片清除。
+            点「连接」进入工作区。建立会话前会先要求确认主机指纹；凭据在工作区输入，不在本页收集；已保存的凭据可从卡片清除。已连接的会话可从卡片断开，断开会让该主机的终端失效。
           </p>
         </>
       )}
@@ -277,6 +300,25 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
         >
           <p className="dialog-target">
             {redactForDisplay(clearTarget.label)} · {redactForDisplay(clearTarget.username)}@{redactForDisplay(clearTarget.host)}:{clearTarget.port}
+          </p>
+        </ConfirmDialog>
+      )}
+
+      {closeTarget && (
+        <ConfirmDialog
+          title="关闭会话"
+          description="将关闭该主机的后端 SSH 会话和终端，终端中的未保存输出会丢失。主机、指纹、已保存凭据和审计记录不受影响；需要时可重新连接。"
+          confirmLabel="关闭会话"
+          busy={busy}
+          error={error}
+          onConfirm={() => void confirmClose()}
+          onCancel={() => {
+            setCloseTarget(null);
+            clearError();
+          }}
+        >
+          <p className="dialog-target">
+            {redactForDisplay(closeTarget.label)} · {redactForDisplay(closeTarget.username)}@{redactForDisplay(closeTarget.host)}:{closeTarget.port}
           </p>
         </ConfirmDialog>
       )}

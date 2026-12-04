@@ -39,6 +39,8 @@ type Props = {
   onDelete: () => void;
   /** Removes the stored credential from memory and the OS keychain. */
   onClearCredential: () => void;
+  /** Closes the backend session; the host and its credentials are kept. */
+  onCloseSession: () => void;
   /** Opens the workspace for this host. Credentials are still entered there. */
   onConnect: () => void;
 };
@@ -49,7 +51,7 @@ type Props = {
  * "连接" only navigates to the workspace; it does not authenticate and holds no
  * secret. The workspace owns the connect handshake and the host-key challenge.
  */
-export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, onClearCredential, onConnect }: Props) {
+export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, onClearCredential, onCloseSession, onConnect }: Props) {
   const label = text(host.label);
   return (
     <article className="host-card" aria-label={`主机 ${label}`}>
@@ -96,8 +98,13 @@ export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, 
 
       <footer className="host-actions">
         <button type="button" className="primary-button small" disabled={busy} onClick={onConnect}>
-          连接
+          {host.connection.state === "connected" ? "进入工作区" : "连接"}
         </button>
+        {(host.connection.state === "connected" || host.connection.state === "disconnected") && host.connection.sessionId && (
+          <button type="button" className="ghost-button small" disabled={busy} onClick={onCloseSession}>
+            {host.connection.state === "connected" ? "断开" : "关闭会话"}
+          </button>
+        )}
         <button type="button" className="ghost-button small" disabled={busy || loadingDetail} onClick={onEdit}>
           {loadingDetail ? "读取中…" : "编辑"}
         </button>

@@ -179,6 +179,32 @@ describe("HostsPage", () => {
     expect(within(disconnectedCard).getByText(/凭据在工作区输入/)).toBeInTheDocument();
   });
 
+  it("closes a live session from the host card without deleting the host", async () => {
+    const user = userEvent.setup();
+    const host = await runtime.client.commands.hostsCreate(baseInput);
+    const challenge = await runtime.client.commands.sessionConnect(host.hostId);
+    if (challenge.status !== "hostKeyChallenge") throw new Error("Expected mock challenge");
+    const accepted = await runtime.client.commands.sessionResolveHostKey(challenge.challenge.challengeId, "trustAndSave");
+    if (accepted.status !== "connected") throw new Error("Expected mock session");
+
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+    expect(within(card).getByText("已连接")).toBeInTheDocument();
+
+    await user.click(within(card).getByRole("button", { name: "断开" }));
+    const dialog = await screen.findByRole("dialog", { name: "关闭会话" });
+    expect(within(dialog).getByText(/终端中的未保存输出会丢失/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "关闭会话" }));
+
+    await waitFor(() => expect(within(card).getByText("未连接")).toBeInTheDocument());
+    expect(within(card).queryByRole("button", { name: "断开" })).not.toBeInTheDocument();
+    // The backend session is gone but the host metadata stays; reconnecting
+    // requires a fresh session and does not reuse the old id.
+    expect(await runtime.client.commands.sessionsList()).toEqual([]);
+    expect(screen.getByRole("article", { name: "主机 测试主机" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("opens the workspace from the host card without collecting a secret", async () => {
     const host = await runtime.client.commands.hostsCreate(baseInput);
     const view = render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);

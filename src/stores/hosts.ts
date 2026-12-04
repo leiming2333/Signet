@@ -8,7 +8,7 @@ import { useRuntimeStore } from "./runtime";
 type HostsStatus = "idle" | "loading" | "ready" | "error";
 
 type Mutation = {
-  kind: "create" | "update" | "delete" | "clearCredential";
+  kind: "create" | "update" | "delete" | "clearCredential" | "closeSession";
   hostId: string | null;
 };
 
@@ -22,6 +22,7 @@ type HostsState = {
   update: (hostId: string, input: HostInput) => Promise<boolean>;
   remove: (hostId: string) => Promise<boolean>;
   clearCredential: (hostId: string) => Promise<boolean>;
+  closeSession: (hostId: string, sessionId: string) => Promise<boolean>;
   loadDetail: (hostId: string) => Promise<HostDetail | null>;
   clearError: () => void;
   reset: () => void;
@@ -135,6 +136,42 @@ export const useHostsStore = create<HostsState>()((set, get) => {
         set((state) => ({
           hosts: state.hosts.map((host) => host.hostId === hostId
             ? { ...host, credential: { configured: false, persisted: false } }
+            : host),
+          mutation: null,
+          error: null,
+        }));
+        return true;
+      } catch (reason) {
+        set({ mutation: null, error: toErrorView(reason) });
+        return false;
+      }
+    },
+
+    async closeSession(hostId, sessionId) {
+      if (get().mutation) return false;
+      let client: BackendClient;
+      try {
+        client = currentClient();
+      } catch (reason) {
+        set({ error: toErrorView(reason) });
+        return false;
+      }
+      set({ mutation: { kind: "closeSession", hostId }, error: null });
+      try {
+        // `session_close` is idempotent; a stale id is not an error.
+        await client.commands.sessionClose(sessionId);
+        if (useRuntimeStore.getState().runtime?.client !== client) {
+          set({ mutation: null });
+          return false;
+        }
+        // Connection state is derived from the session table, so a closed
+        // session is idle. The host, fingerprint and credentials are untouched.
+        set((state) => ({
+          hosts: state.hosts.map((host) => host.hostId === hostId
+            ? {
+                ...host,
+                connection: { state: "idle" as const, sessionId: null, errorCode: null, errorMessage: null },
+              }
             : host),
           mutation: null,
           error: null,
