@@ -130,11 +130,12 @@ describe("target contract inventory", () => {
 
   it("never treats terminal output metadata as trusted UI actions", () => {
     const view = readFileSync(resolve(root, "src/components/workspace/TerminalView.tsx"), "utf8");
-    // OSC 52, title changes and hyperlink addons would let remote output drive
-    // the clipboard, window title or browser navigation. The terminal is a
-    // byte display, not an action surface.
-    expect(view).not.toMatch(/onTitleChange|registerLinkProvider|WebLinksAddon|OSC\s*52/);
-    expect(view).not.toMatch(/clipboard\.(?:writeText|readText)/);
+    // Title changes, hyperlink addons and clipboard escape handlers would let
+    // remote output drive the window title, navigation or clipboard. The
+    // terminal is a byte display, not an action surface. Human copy is allowed
+    // but must stay write-only: no clipboard reads or DOM copy listeners.
+    expect(view).not.toMatch(/onTitleChange|registerLinkProvider|WebLinksAddon|osc52|registerOscHandler\(\s*52\b/i);
+    expect(view).not.toMatch(/clipboard\??\.readText|addEventListener\(\s*["']copy["']/);
   });
 
   it("opens the real adapter only after every contract command is delivered", () => {

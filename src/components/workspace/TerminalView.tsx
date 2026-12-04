@@ -91,6 +91,33 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
     pendingPasteRef.current = null;
     setPendingPaste(null);
 
+    /**
+     * Copy is a human gesture only: the selection comes from xterm's own
+     * buffer and the key chord is handled here. OSC 52 is never enabled, so
+     * remote output cannot write the clipboard on its own.
+     */
+    const copySelection = (): boolean => {
+      const selection = term.getSelection();
+      if (!selection) return false;
+      const pending = navigator.clipboard?.writeText?.(selection);
+      void pending?.catch(() => {
+        // Clipboard permission failures must not break terminal input.
+      });
+      return true;
+    };
+
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== "keydown") return true;
+      const copyChord =
+        (event.ctrlKey && event.shiftKey && event.code === "KeyC") ||
+        (event.metaKey && event.code === "KeyC") ||
+        (event.ctrlKey && event.code === "Insert");
+      if (!copyChord) return true;
+      if (!copySelection()) return true;
+      event.preventDefault();
+      return false;
+    });
+
     let disposed = false;
     let attached = false;
     /** Cumulative bytes handed to xterm, not yet acked to the backend. */

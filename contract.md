@@ -322,6 +322,7 @@ type CommandError = {
 - `terminal_ack` 的 `bytes` 是累计确认字节数。后端把大于已发送量的值截断到已发送量；旧 ack 不报错。
 - 终端输出不重放。重新 attach 后只显示新输出，前端负责提示“终端已重新连接”。
 - 前端不订阅 xterm 标题事件、不加载链接 addon、不实现 OSC 52；终端输出不能改变应用 UI、打开链接或写入剪贴板。
+- 终端复制只响应用户快捷键（Ctrl+Shift+C、Cmd+C 或 Ctrl+Insert）和 xterm 中的人工选择；Ctrl+C 保持为远端 SIGINT。剪贴板写入失败不影响终端输入。
 
 ### 6.4 AI 命令语义
 
