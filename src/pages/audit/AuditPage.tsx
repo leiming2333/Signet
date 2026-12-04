@@ -171,7 +171,7 @@ export default function AuditPage() {
     <section className="audit-page">
       <header className="page-header">
         <div>
-          <p className="page-eyebrow">Phase 2 · 审计</p>
+          <p className="page-eyebrow">只读审计 · 哈希链</p>
           <h1>审计日志</h1>
           <p className="page-description">
             只追加、不可编辑。命令只显示脱敏文本，原始命令以 AES-256-GCM 密文保存；
@@ -262,8 +262,8 @@ export default function AuditPage() {
         <section className="panel audit-empty">
           <h2>暂无审计记录</h2>
           <p>
-            建立一次 SSH 会话就会写入一条 `connection` 记录。AI 提议、审批和执行记录会在
-            P2/P3 接入后出现。
+            建立一次 SSH 会话会写入 `connection` 记录；AI 提议、审批和执行也会分别写入只读记录。
+            空列表只表示后端没有返回记录，不代表审计已验证。
           </p>
         </section>
       ) : (
