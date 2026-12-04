@@ -88,6 +88,16 @@
   color: var(--text-2, #a8b4c4);
 }
 
+.workspace-connect-empty {
+  margin: 0;
+  padding: 18px;
+  border: 1px dashed var(--border-1, #1c2431);
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-2, #a8b4c4);
+}
+
 .challenge-card {
   border: 1px solid var(--border-accent, #1f4d47);
   border-radius: 10px;

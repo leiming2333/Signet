@@ -80,10 +80,12 @@ export default function WorkspacePage() {
           <h1>选择主机并连接</h1>
           <p role="status">
             {loading
-              ? "正在初始化 mock 运行时…"
-              : runtime?.mode === "mock"
-                ? "选择一台主机连接。当前是内存 mock，不建立真实 SSH，也不执行任何命令。"
-                : "真实后端尚未就绪，工作区不可用。"}
+              ? "正在初始化后端运行时…"
+              : runtime?.mode === "real"
+                ? "选择一台主机连接。连接需要凭据，未知主机的指纹需要你核对；终端与 AI 对话都绑定在该会话上。"
+                : runtime?.mode === "mock"
+                  ? "选择一台主机连接。当前是内存 mock，不建立真实 SSH，也不执行任何命令。"
+                  : "后端不可用，工作区不可用。"}
           </p>
           {error && (
             <div className="alert error" role="alert">
@@ -91,7 +93,12 @@ export default function WorkspacePage() {
               <p>{error.recovery}</p>
             </div>
           )}
-          {!loading && (
+          {!loading && !error && runtime?.mode === "real" && hosts.length === 0 && (
+            <p className="workspace-connect-empty">
+              还没有已保存的主机。请先在主应用的主机页添加一台，再回到这里连接。
+            </p>
+          )}
+          {!loading && hosts.length > 0 && (
             <ul className="host-picker">
               {hosts.map((item) => (
                 <li key={item.hostId}>
