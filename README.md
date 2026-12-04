@@ -189,12 +189,12 @@ src-tauri/
 - 审计记录与校验在 mock 里是假数据（固定格式哈希、故障开关控制）；真实实现见 `src-tauri/src/audit/`，两者不共用算法，mock 结果不代表真实完整性证明。
 - 范围授权复用语义已定稿（契约 v1.1 §9.3），但 mock 不复用范围，因此“范围命中”只能在 Rust 侧验收。
 - 主机页只渲染 mock 后端返回的元数据；新增/编辑/删除的校验、冲突和 `hostInUse` 拒绝都来自 mock。真实模式不会回退到 mock。
-- `tauri.conf.json` 已配置生产 CSP（`default-src 'self'`、`script-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src 'none'` 等）与开发用 `devCsp`；打包后的 WebView2 资源加载仍需真实桌面手工验收，此次代码交付不等于发布验收。
+- `tauri.conf.json` 已配置生产 CSP（`default-src 'self'`、`script-src 'self'`、`connect-src ipc: http://ipc.localhost`、`object-src 'none'` 等）与开发用 `devCsp`。release 内嵌产物已用 WebView2 DevTools 协议验证：内联脚本不执行、外部 `fetch` 被 `connect-src` 拒绝、`index.html` / `workspace.html` / `runtime.html` 均可加载，且 `runtime.html` 在发布构建显示禁用页；MSI 安装后的桌面窗口与开发者工具逐条告警仍需人工验收。
 - Rust 侧已可编译与测试。Windows 上 `cargo test` 曾报 `0xc0000139`，原因是 Tauri GUI 栈引用 `comctl32!TaskDialogIndirect`，而单测可执行文件没有 Common Controls 6.0 清单；`src-tauri/build.rs` 已为测试目标补上该清单。
 
 ## 下一步
 
-1. 真实桌面全流程手工验收：已跑通连接 → 终端 → AI 提议 → 原生确认框 → 拒绝 → 审计；“允许 → 真实 SSH 执行 → 执行审计”已由进程内真实 russh 传输测试覆盖，只差人工在原生确认框里点一次“允许”。
-2. 发布门禁：生产 CSP 已在内嵌前端的 debug 产物（`pnpm tauri build --debug --no-bundle`）里验证脚本、样式、IPC 与两条 Channel 均正常；剩余 `--release` 安装包与升级路径验收。
-2. 体验补全：跨会话对话历史、单独撤销范围授权的命令、只读工具的自动放行策略。模型连通性自检已在设置页提供（`settings_test_llm`）。
-3. P1e：`russh-sftp` 与 `read_file` / `list_dir` 工具底座，接进现有策略、审批与审计链路。
+1. 真实桌面全流程手工验收：已跑通连接 → 终端 → AI 提议 → 原生确认框 → 拒绝 → 审计；“允许 → 真实 SSH 执行 → 执行审计”已由进程内真实 russh 传输测试覆盖，只差人工在原生确认框里点一次“允许”。钥匙串持久化还需要真机走一次「保存 → 重启 → 直接连接 → 覆盖 → 清除」。
+2. 发布门禁：MSI 已包含最新前端并通过内嵌产物 CSP 检查；剩余 MSI 安装/卸载、NSIS 打包（当前下载 `nsis-3.13.zip` 超时）与升级路径验收。
+3. 体验补全：跨会话对话历史、单独撤销范围授权的命令、只读工具的自动放行策略。模型连通性自检已在设置页提供（`settings_test_llm`）。
+4. P1e：`russh-sftp` 与 `read_file` / `list_dir` 工具底座，接进现有策略、审批与审计链路。

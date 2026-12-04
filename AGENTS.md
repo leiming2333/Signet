@@ -57,7 +57,7 @@ AI 在 real 模式做**文本对话 + 工具调用**：`ai_send_message` 从设�
 
 审批卡片只接收 `CommandProposal` / `HostSummary` 和 runtime client。它只显示后端返回的 `RiskAssessment` 与 `allowedDecisions`，提交枚举决策；本地结果仅用于展示，不缓存为执行授权。real 模式通过 `approval_decide` 触发 Rust 原生确认；运行时验证入口 `/runtime.html` 仍只演示 mock 审批卡片和“模拟系统确认”，不能代表真实确认路径。
 
-剩余风险：真实桌面全流程已验证到「提议 → 原生确认框 → 拒绝 → 审计」；原生确认框的“允许”按钮在任何合成输入下都会被 rfd 当作取消，需人工在真实桌面点一次。「允许 → 真实 SSH 执行 → 执行审计」已由进程内真实 russh 传输测试覆盖（真实握手、密码认证、exec 通道、stdout/stderr/退出码、审计两端）。生产 CSP 已在内嵌前端的 debug 产物里验证脚本、样式、IPC 与两条 Channel；release 安装包与开发者工具控制台逐条告警仍未验收。设置页「测试连接」已在 real 模式验收成功与 providerUnavailable 两条路径（自检不写审计）。执行结束审计是 best effort，崩溃可能留下 `started` 而无结束记录；跨会话历史、SFTP 和只读自动放行仍未实现。
+剩余风险：真实桌面全流程已验证到「提议 → 原生确认框 → 拒绝 → 审计」；原生确认框的“允许”按钮在任何合成输入下都会被 rfd 当作取消，需人工在真实桌面点一次。「允许 → 真实 SSH 执行 → 执行审计」已由进程内真实 russh 传输测试覆盖（真实握手、密码认证、exec 通道、stdout/stderr/退出码、审计两端）。生产 CSP 已用 WebView2 DevTools 协议在 release 内嵌产物上验证：内联脚本不执行、外部 fetch 被 connect-src 拒绝、三个入口均可加载，`runtime.html` 在发布构建显示禁用页；MSI 安装后的桌面窗口、开发者工具控制台逐条告警与钥匙串真机流程仍未验收。NSIS 打包仍因下载 `nsis-3.13.zip` 超时失败，当前发布产物只有 MSI。设置页「测试连接」已在 real 模式验收成功与 providerUnavailable 两条路径（自检不写审计）。执行结束审计是 best effort，崩溃可能留下 `started` 而无结束记录；跨会话历史、SFTP 和只读自动放行仍未实现。
 
 ## 3. 角色边界
 
