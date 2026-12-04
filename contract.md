@@ -321,6 +321,7 @@ type CommandError = {
 - `terminal_resize` 只调整 PTY 尺寸；后端对 cols/rows 做下限和上限 clamp。
 - `terminal_ack` 的 `bytes` 是累计确认字节数。后端把大于已发送量的值截断到已发送量；旧 ack 不报错。
 - 终端输出不重放。重新 attach 后只显示新输出，前端负责提示“终端已重新连接”。
+- 前端不订阅 xterm 标题事件、不加载链接 addon、不实现 OSC 52；终端输出不能改变应用 UI、打开链接或写入剪贴板。
 
 ### 6.4 AI 命令语义
 
@@ -867,7 +868,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 - **存储分层**：`CredentialStore` 同时支持内存与钥匙串。`persist: false`（默认）只写入进程内 `Zeroizing<String>`；`persist: true` 写入系统钥匙串并删除内存副本，`CredentialStatus.persisted` 为 `true`。钥匙串账户名为 `host-credential-v1-{hostId}`，服务名 `com.sshai.app`；hostId 是 UUID，不是秘密。
 - **读取边界**：`status` 先看内存再看钥匙串，但只返回布尔值；`copy_secret` 是唯一返回秘密字节的路径，返回值用 `Zeroizing` 包裹，只用于一次连接尝试，绝不进入 IPC、错误、日志或事件。钥匙串读取失败时 `status` 退化为未配置，连接路径返回 `credentialStoreUnavailable`；前端工作区会把该错误当作凭据提示，允许改用「仅本次」。
 - **失效联动**：修改 `authKind` 或 `keyPath`、`hosts_credentials_clear`、`hosts_delete` 都会尝试删除钥匙串条目；删除是 best effort，钥匙串后端不可用时内存值仍会清除，但无法保证已落盘的条目同时消失。删除主机后 hostId 不会复用，遗留条目无法再被应用读取。
-- **前端**：凭据对话框增加默认未勾选的「保存到系统钥匙串」复选框；它只保存非秘密偏好，秘密仍只存在于 `ref` + 非受控输入。提交后无论成败都清空 DOM 值与 ref。认证失败或钥匙串读取失败时对话框保持打开，用户可直接覆盖旧凭据；不会让用户反复重试同一个错误秘密。mock 不保存秘密，只按 `persist` 返回 `configured` / `persisted` 布尔值。
+- **前端**：凭据对话框增加默认未勾选的「保存到系统钥匙串」复选框；它只保存非秘密偏好，秘密仍只存在于 `ref` + 非受控输入。提交后无论成败都清空 DOM 值与 ref。认证失败或钥匙串读取失败时对话框保持打开，用户可直接覆盖旧凭据；不会让用户反复重试同一个错误秘密。主机卡片对已配置凭据提供「清除凭据」，经确认后调用 `hosts_credentials_clear`；卡片只显示 `configured` / `persisted` 布尔值。mock 不保存秘密，只按 `persist` 返回 `configured` / `persisted` 布尔值。
 - **错误语义**：`credentialStoreUnavailable` 现在表示真实的钥匙串读写失败，不再表示功能未实现；恢复方式是改用「仅本次」内存凭据，或在系统凭据管理器恢复后重试。
 
 验证：`cargo test --lib` 179 项（含 16 项凭据单测：持久化重启、写入/读取失败、内存覆盖持久值、清除、`Debug` 不含秘密）、`pnpm test` 19 文件 / 121 项（含 mock 持久标志、对话框勾选透传、认证失败后保持凭据提示、提交后清空 DOM）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` 无 diff。真实桌面验收待人工执行：勾选持久化后连接成功 → 退出并重启应用 → 主机显示「已保存到系统钥匙串」→ 直接连接无需再次输入 → 取消勾选并输入新值 → 重启后不再使用旧持久值 → 删除主机后重启，凭据不再出现。

@@ -128,6 +128,15 @@ describe("target contract inventory", () => {
     }
   });
 
+  it("never treats terminal output metadata as trusted UI actions", () => {
+    const view = readFileSync(resolve(root, "src/components/workspace/TerminalView.tsx"), "utf8");
+    // OSC 52, title changes and hyperlink addons would let remote output drive
+    // the clipboard, window title or browser navigation. The terminal is a
+    // byte display, not an action surface.
+    expect(view).not.toMatch(/onTitleChange|registerLinkProvider|WebLinksAddon|OSC\s*52/);
+    expect(view).not.toMatch(/clipboard\.(?:writeText|readText)/);
+  });
+
   it("opens the real adapter only after every contract command is delivered", () => {
     const real = readFileSync(resolve(root, "src/lib/runtime/real.ts"), "utf8");
     expect(real).toContain("REAL_CONTRACT_READY: boolean = true");

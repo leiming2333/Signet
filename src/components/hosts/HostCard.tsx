@@ -37,6 +37,8 @@ type Props = {
   loadingDetail: boolean;
   onEdit: () => void;
   onDelete: () => void;
+  /** Removes the stored credential from memory and the OS keychain. */
+  onClearCredential: () => void;
   /** Opens the workspace for this host. Credentials are still entered there. */
   onConnect: () => void;
 };
@@ -47,7 +49,7 @@ type Props = {
  * "连接" only navigates to the workspace; it does not authenticate and holds no
  * secret. The workspace owns the connect handshake and the host-key challenge.
  */
-export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, onConnect }: Props) {
+export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, onClearCredential, onConnect }: Props) {
   const label = text(host.label);
   return (
     <article className="host-card" aria-label={`主机 ${label}`}>
@@ -99,10 +101,15 @@ export default function HostCard({ host, busy, loadingDetail, onEdit, onDelete, 
         <button type="button" className="ghost-button small" disabled={busy || loadingDetail} onClick={onEdit}>
           {loadingDetail ? "读取中…" : "编辑"}
         </button>
+        {host.credential.configured && (
+          <button type="button" className="ghost-button small" disabled={busy} onClick={onClearCredential}>
+            清除凭据
+          </button>
+        )}
         <button type="button" className="ghost-button danger small" disabled={busy} onClick={onDelete}>
           删除
         </button>
-        <span className="host-actions-note">凭据在工作区一次性输入，不在此页收集</span>
+        <span className="host-actions-note">凭据在工作区输入；清除不会删除主机</span>
       </footer>
     </article>
   );

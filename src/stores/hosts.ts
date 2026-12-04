@@ -8,7 +8,7 @@ import { useRuntimeStore } from "./runtime";
 type HostsStatus = "idle" | "loading" | "ready" | "error";
 
 type Mutation = {
-  kind: "create" | "update" | "delete";
+  kind: "create" | "update" | "delete" | "clearCredential";
   hostId: string | null;
 };
 
@@ -21,6 +21,7 @@ type HostsState = {
   create: (input: HostInput) => Promise<boolean>;
   update: (hostId: string, input: HostInput) => Promise<boolean>;
   remove: (hostId: string) => Promise<boolean>;
+  clearCredential: (hostId: string) => Promise<boolean>;
   loadDetail: (hostId: string) => Promise<HostDetail | null>;
   clearError: () => void;
   reset: () => void;
@@ -113,6 +114,37 @@ export const useHostsStore = create<HostsState>()((set, get) => {
       await client.commands.hostsDelete(hostId);
       return null;
     }),
+
+    async clearCredential(hostId) {
+      if (get().mutation) return false;
+      let client: BackendClient;
+      try {
+        client = currentClient();
+      } catch (reason) {
+        set({ error: toErrorView(reason) });
+        return false;
+      }
+      set({ mutation: { kind: "clearCredential", hostId }, error: null });
+      try {
+        await client.commands.hostsCredentialsClear(hostId);
+        if (useRuntimeStore.getState().runtime?.client !== client) {
+          set({ mutation: null });
+          return false;
+        }
+        // Only the contract-visible flags change; no secret ever reaches here.
+        set((state) => ({
+          hosts: state.hosts.map((host) => host.hostId === hostId
+            ? { ...host, credential: { configured: false, persisted: false } }
+            : host),
+          mutation: null,
+          error: null,
+        }));
+        return true;
+      } catch (reason) {
+        set({ mutation: null, error: toErrorView(reason) });
+        return false;
+      }
+    },
 
     async loadDetail(hostId) {
       try {

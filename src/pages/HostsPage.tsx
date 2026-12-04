@@ -53,11 +53,13 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
   const create = useHostsStore((state) => state.create);
   const update = useHostsStore((state) => state.update);
   const remove = useHostsStore((state) => state.remove);
+  const clearCredential = useHostsStore((state) => state.clearCredential);
   const loadDetail = useHostsStore((state) => state.loadDetail);
   const clearError = useHostsStore((state) => state.clearError);
 
   const [editor, setEditor] = useState<{ host: HostDetail | null } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<HostSummary | null>(null);
+  const [clearTarget, setClearTarget] = useState<HostSummary | null>(null);
   const [detailHostId, setDetailHostId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -100,6 +102,15 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
     }
   };
 
+  const confirmClear = async () => {
+    if (!clearTarget) return;
+    const ok = await clearCredential(clearTarget.hostId);
+    if (ok) {
+      setClearTarget(null);
+      clearError();
+    }
+  };
+
   if (runtimeStatus === "idle" || runtimeStatus === "loading") {
     return <LoadingPanel text="正在初始化运行时。Mock 模式不会执行真实命令。" />;
   }
@@ -119,7 +130,7 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
           <p className="page-eyebrow">连接资产</p>
           <h1>主机</h1>
           <p className="page-description">
-            管理连接元数据。密码、私钥内容和口令在连接时一次性输入，不会保存到此页面。
+            管理连接元数据。密码、私钥内容和口令在连接时输入，默认仅本次；可在连接时显式保存到系统钥匙串，或在主机卡片清除。
           </p>
         </div>
         <div className="page-header-actions">
@@ -197,6 +208,10 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
                     clearError();
                     setDeleteTarget(host);
                   }}
+                  onClearCredential={() => {
+                    clearError();
+                    setClearTarget(host);
+                  }}
                 />
               </li>
             ))}
@@ -209,7 +224,7 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
             </div>
           </aside>
           <p className="hosts-footnote">
-            点「连接」进入工作区。建立会话前会先要求确认主机指纹；凭据在工作区一次性输入，不在本页收集。
+            点「连接」进入工作区。建立会话前会先要求确认主机指纹；凭据在工作区输入，不在本页收集；已保存的凭据可从卡片清除。
           </p>
         </>
       )}
@@ -243,6 +258,25 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
         >
           <p className="dialog-target">
             {redactForDisplay(deleteTarget.label)} · {redactForDisplay(deleteTarget.username)}@{redactForDisplay(deleteTarget.host)}:{deleteTarget.port}
+          </p>
+        </ConfirmDialog>
+      )}
+
+      {clearTarget && (
+        <ConfirmDialog
+          title="清除已保存凭据"
+          description="将从内存和系统钥匙串中删除该主机的密码或私钥口令。下次连接需要重新输入；主机、指纹和审计记录不受影响。"
+          confirmLabel="清除凭据"
+          busy={busy}
+          error={error}
+          onConfirm={() => void confirmClear()}
+          onCancel={() => {
+            setClearTarget(null);
+            clearError();
+          }}
+        >
+          <p className="dialog-target">
+            {redactForDisplay(clearTarget.label)} · {redactForDisplay(clearTarget.username)}@{redactForDisplay(clearTarget.host)}:{clearTarget.port}
           </p>
         </ConfirmDialog>
       )}

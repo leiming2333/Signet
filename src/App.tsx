@@ -121,7 +121,7 @@ export default function App() {
           </a>
         )}
 
-        <footer className="nav-footer">SSHAI 0.1 · 前端展示层</footer>
+        <footer className="nav-footer">SSHAI 0.1 · 本地 SSH 工作区</footer>
       </aside>
 
       <main className="workspace-frame">

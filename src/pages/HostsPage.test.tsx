@@ -1,4 +1,4 @@
-﻿import { act, fireEvent, render, screen, within } from "@testing-library/react";
+﻿import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -111,6 +111,33 @@ describe("HostsPage", () => {
     await screen.findByRole("heading", { name: "还没有主机" });
   });
 
+  it("clears a stored credential from the host card after confirmation", async () => {
+    const user = userEvent.setup();
+    const host = await runtime.client.commands.hostsCreate(baseInput);
+    await runtime.client.commands.hostsCredentialsSet(
+      host.hostId,
+      { type: "privateKeyPassphrase", passphrase: "fixture-not-a-real-passphrase" },
+      true,
+    );
+
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    const card = await screen.findByRole("article", { name: "主机 测试主机" });
+    expect(within(card).getByText("已保存到系统钥匙串")).toBeInTheDocument();
+
+    await user.click(within(card).getByRole("button", { name: "清除凭据" }));
+    const dialog = await screen.findByRole("dialog", { name: "清除已保存凭据" });
+    expect(within(dialog).getByText(/系统钥匙串/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "清除凭据" }));
+
+    await waitFor(() => expect(within(card).getByText("未配置")).toBeInTheDocument());
+    expect(await runtime.client.commands.hostsCredentialsStatus(host.hostId)).toEqual({
+      configured: false,
+      persisted: false,
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("keeps the host and shows hostInUse when deletion is refused", async () => {
     const user = userEvent.setup();
     const host = await runtime.client.commands.hostsCreate(baseInput);
@@ -149,7 +176,7 @@ describe("HostsPage", () => {
     expect(within(disconnectedCard).getByText("已断开")).toBeInTheDocument();
     expect(within(disconnectedCard).queryByRole("button", { name: /重连/ })).not.toBeInTheDocument();
     // Reconnect is a manual action inside the workspace, never an automatic one.
-    expect(within(disconnectedCard).getByText(/凭据在工作区一次性输入/)).toBeInTheDocument();
+    expect(within(disconnectedCard).getByText(/凭据在工作区输入/)).toBeInTheDocument();
   });
 
   it("opens the workspace from the host card without collecting a secret", async () => {
