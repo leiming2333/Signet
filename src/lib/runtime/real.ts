@@ -1,7 +1,7 @@
 import { Channel, isTauri } from "@tauri-apps/api/core";
 
 import { commands as bindings, events as bindingEvents } from "../../bindings";
-import type { AiEvent } from "../../bindings";
+import type { AiEvent, UploadEvent } from "../../bindings";
 import { commandError } from "../errors";
 import { listenForPayload } from "./event-adapter";
 import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } from "./types";
@@ -26,6 +26,14 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "hostsCredentialsSet",
   "hostsCredentialsStatus",
   "hostsCredentialsClear",
+  // Native file picker for `keyPath`. Returns a path string only; the backend
+  // never opens or reads the file (contract v1.6).
+  "hostsPickKeyFile",
+  // File upload (contract v1.7). The picker returns an opaque token, never a
+  // local path; `uploadStart` moves bytes from disk to SFTP inside Rust.
+  "transferPickLocalFile",
+  "uploadStart",
+  "uploadCancel",
   // P1c: SSH transport, host-key challenge, session lifecycle.
   "sessionsList",
   "sessionConnect",
@@ -50,6 +58,8 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "settingsClearApiKey",
   // One-shot connectivity self-test against the saved provider configuration.
   "settingsTestLlm",
+  // Read-only discovery of the models the saved provider advertises.
+  "settingsListModels",
   // P3: AI conversation. Tool calls create proposals that require a human
   // decision; the run loop executes only after the approval and its audit row.
   "aiConversationGet",
@@ -80,11 +90,6 @@ const DELIVERED_EVENTS = new Set<keyof BackendEvents>([
  * still track CSP and the manual desktop pass.
  */
 export const REAL_CONTRACT_READY: boolean = true;
-
-/** Lets the UI explain what real mode can and cannot do right now. */
-export function isCommandDelivered(name: keyof BackendCommands): boolean {
-  return DELIVERED_COMMANDS.has(name);
-}
 
 /** Same question for events; the panel must not subscribe to a dead feed. */
 export function isEventDelivered(name: keyof BackendEvents): boolean {
@@ -204,7 +209,10 @@ export function createRealClient(): BackendClient {
       // P3 delivers the full run stream: text deltas, tool cards, proposals,
       // approval results and one terminal `runFinished`.
       ai: (handler: (payload: AiEvent) => void) => createChannel<AiEvent>(handler),
+      // v1.7: `started` / `progress` / exactly one `finished` per upload.
+      upload: (handler: (payload: UploadEvent) => void) => createChannel<UploadEvent>(handler),
     },
+    supports: (name) => DELIVERED_COMMANDS.has(name),
     dispose() {
       if (disposed) return;
       disposed = true;

@@ -151,6 +151,11 @@ export function createHosts(options: {
         get(hostId).credential = { configured: false, persisted: false };
         return null;
       },
+      /**
+       * Stands in for the native picker. It returns a fixed path and never
+       * touches a file: the mock has no filesystem and must not imply one.
+       */
+      hostsPickKeyFile: async () => "~/.ssh/sshai-mock-key",
     },
   };
 }

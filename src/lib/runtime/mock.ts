@@ -1,4 +1,4 @@
-import type { AiEvent, AuditAppendedEvent, SessionStatusEvent, TerminalClosedEvent } from "../../bindings";
+import type { AiEvent, AuditAppendedEvent, SessionStatusEvent, TerminalClosedEvent, UploadEvent } from "../../bindings";
 import { commandError } from "../errors";
 import { orderedAiReceiver } from "./ai-sequence";
 import { createLocalChannel, type ChannelController } from "./channels";
@@ -11,6 +11,7 @@ import { createSessions, type MockSessions } from "./mock/sessions";
 import { createSettings } from "./mock/settings";
 import { createEmitter, createScheduler } from "./mock/support";
 import { createTerminal, type MockTerminal } from "./mock/terminal";
+import { createTransfers, type MockTransfers } from "./mock/transfers";
 import type { BackendClient, BackendCommands, RuntimeChannel } from "./types";
 
 export function createMockRuntime(options: { seed?: boolean; development?: boolean } = {}) {
@@ -22,11 +23,13 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
   const auditAppended = createEmitter<AuditAppendedEvent>();
   const terminalChannels = new WeakMap<RuntimeChannel<ArrayBuffer>, ChannelController<ArrayBuffer>>();
   const aiChannels = new WeakMap<RuntimeChannel<AiEvent>, ChannelController<AiEvent>>();
-  const openChannels = new Set<RuntimeChannel<ArrayBuffer> | RuntimeChannel<AiEvent>>();
+  const uploadChannels = new WeakMap<RuntimeChannel<UploadEvent>, ChannelController<UploadEvent>>();
+  const openChannels = new Set<RuntimeChannel<ArrayBuffer> | RuntimeChannel<AiEvent> | RuntimeChannel<UploadEvent>>();
   let disposed = false;
   let sessions: MockSessions;
   let terminal: MockTerminal;
   let agent: MockAgent;
+  let transfers: MockTransfers;
 
   const audit = createAudit({ faults: faults.get, appended: auditAppended.emit });
   const settings = createSettings(faults.get);
@@ -41,6 +44,8 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
     invalidate: (sessionId, reason) => {
       terminal?.close(sessionId, reason === "replaced" ? "replaced" : reason === "closed" ? "userDetach" : "connectionLost");
       agent?.invalidate(sessionId, reason);
+      // An upload cannot outlive its transport (§5.6), so it is cancelled.
+      transfers?.cancelSession(sessionId);
     },
   });
 
@@ -54,10 +59,17 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
   };
   terminal = createTerminal({ sessions, scheduler, channel: (handle) => requireChannel(terminalChannels, handle), closed: terminalClosed.emit });
   agent = createAgent({ sessions, hosts, audit, settings, faults: faults.get, scheduler, confirmation, channel: (handle) => requireChannel(aiChannels, handle) });
+  transfers = createTransfers({
+    sessions,
+    audit,
+    scheduler,
+    channel: (handle) => requireChannel(uploadChannels, handle),
+  });
 
   const handlers = {
     ...hosts.commands, ...sessions.commands, ...terminal.commands,
     ...agent.commands, ...audit.commands, ...settings.commands,
+    ...transfers.commands,
   } satisfies BackendCommands;
 
   // A descriptor wrapper only checks lifetime. It never records arguments,
@@ -94,12 +106,23 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
         channel.onClose(() => openChannels.delete(channel.handle));
         return channel.handle;
       },
+      upload(handler) {
+        if (disposed) throw commandError("unavailable", true);
+        const channel = createLocalChannel(handler);
+        uploadChannels.set(channel.handle, channel);
+        openChannels.add(channel.handle);
+        channel.onClose(() => openChannels.delete(channel.handle));
+        return channel.handle;
+      },
     },
+    // The mock implements the whole contract surface.
+    supports: () => true,
     dispose() {
       if (disposed) return;
       disposed = true;
       agent.dispose();
       terminal.dispose();
+      transfers.dispose();
       confirmation.dispose();
       for (const channel of [...openChannels]) channel.dispose();
       scheduler.dispose();

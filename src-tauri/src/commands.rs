@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::credentials::CredentialError;
 use crate::error::{CommandError, ErrorCode};
@@ -31,8 +31,9 @@ use crate::types::hosts::{
 use crate::types::sessions::{
     HostKeyDecision, SessionConnectResult, SessionInfo, SessionState, SessionSummary,
 };
-use crate::types::settings::{AppSettings, LlmSettingsInput, LlmTestResult};
+use crate::types::settings::{AppSettings, LlmModelCatalog, LlmSettingsInput, LlmTestResult};
 use crate::types::terminal::{RawTerminalChunk, TerminalInfo};
+use crate::types::transfer::{LocalFileSelection, UploadEvent, UploadInfo};
 use crate::AppState;
 
 /// Every command registered with Tauri, in contract order.
@@ -48,6 +49,10 @@ pub const ALL_COMMANDS: &[&str] = &[
     "hosts_credentials_set",
     "hosts_credentials_status",
     "hosts_credentials_clear",
+    "hosts_pick_key_file",
+    "transfer_pick_local_file",
+    "upload_start",
+    "upload_cancel",
     "sessions_list",
     "session_connect",
     "session_resolve_host_key",
@@ -70,6 +75,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "settings_set_api_key",
     "settings_clear_api_key",
     "settings_test_llm",
+    "settings_list_models",
 ];
 
 // --- Hosts (contract §6.2, delivered in P1b) -------------------------------
@@ -401,6 +407,125 @@ pub async fn hosts_credentials_clear(
     let mut credentials = credential_lock(&state)?;
     credentials.clear(&host_id);
     Ok(())
+}
+
+/// Shortest plausible human interaction with a modal file dialog.
+///
+/// `rfd::FileDialog::pick_file()` returns `Option<PathBuf>` and maps **every**
+/// failure to `None`, so a broken dialog is indistinguishable from the user
+/// pressing Cancel. A dialog that closes in a few milliseconds was never shown;
+/// a person needs at least a moment to dismiss one. The threshold only decides
+/// whether to report an error, never whether a file was selected.
+const MIN_DIALOG_INTERACTION: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Opens a native file dialog owned by the app window, on its own thread.
+///
+/// Two Windows-specific problems make `spawn_blocking(|| rfd::pick_file())`
+/// unreliable, and both look like "the button does nothing":
+///
+/// 1. rfd's Windows backend calls `CoInitializeEx`/`CoUninitialize` per call.
+///    Tauri's blocking pool reuses threads, so a reused thread can reach the
+///    dialog with an unbalanced COM apartment and the dialog fails to create.
+///    A dedicated thread per dialog gives each one a clean, balanced apartment.
+/// 2. Without a parent `HWND` the dialog is unowned: it can open *behind* the
+///    app window, so the click appears to do nothing. `set_parent` fixes that.
+///
+/// A failure is reported as `unavailable` instead of being silently folded into
+/// "cancelled", so the user learns the picker is broken rather than assuming
+/// they mis-clicked.
+async fn pick_file_owned(
+    app: &tauri::AppHandle,
+    build: impl FnOnce() -> rfd::FileDialog + Send + 'static,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    let parent = app.get_webview_window("main");
+    if parent.is_none() {
+        // Without a parent the dialog is unowned and can open behind the app;
+        // this warning is the first thing to look for when "nothing happens".
+        tracing::warn!("main window not found; opening the file dialog without a parent");
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+
+    std::thread::Builder::new()
+        .name("sshai-file-dialog".to_string())
+        .spawn(move || {
+            let started = std::time::Instant::now();
+            let mut dialog = build();
+            if let Some(window) = parent.as_ref() {
+                dialog = dialog.set_parent(window);
+            }
+            // Logged before the call so a crash inside the dialog is still
+            // attributable, and after it so the duration classifies the result.
+            tracing::info!("native file dialog opening");
+            let picked = dialog.pick_file();
+            tracing::info!(
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                picked = picked.is_some(),
+                "native file dialog closed"
+            );
+            // The receiver may be gone if the command was dropped; ignore that.
+            let _ = tx.send((picked, started.elapsed()));
+        })
+        .map_err(|_| {
+            CommandError::new(ErrorCode::Unavailable, "无法创建文件选择线程，请稍后重试。")
+        })?;
+
+    let (picked, elapsed) = rx.await.map_err(|_| {
+        CommandError::new(ErrorCode::Unavailable, "文件选择框异常关闭，请稍后重试。")
+    })?;
+
+    classify_pick_result(picked, elapsed)
+}
+
+/// Decides what a finished picker call means.
+///
+/// Split out because it is the only part that can be unit tested: the dialog
+/// itself needs a real desktop session.
+fn classify_pick_result(
+    picked: Option<std::path::PathBuf>,
+    elapsed: std::time::Duration,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    match picked {
+        Some(path) => Ok(Some(path)),
+        None if elapsed < MIN_DIALOG_INTERACTION => {
+            tracing::warn!(
+                elapsed_ms = elapsed.as_millis() as u64,
+                "native file dialog closed without user interaction; treating as unavailable"
+            );
+            Err(CommandError::new(
+                ErrorCode::Unavailable,
+                "文件选择框没有打开，请重试；仍失败时请手动填写路径。",
+            ))
+        }
+        // A real Cancel: not an error.
+        None => Ok(None),
+    }
+}
+
+/// Opens the native file picker and returns **only the path** of the private
+/// key file the user selected.
+///
+/// `keyPath` is metadata (contract §5.1): this command never opens, reads,
+/// stats, hashes or validates the file. The picker itself only returns paths of
+/// files the user chose, and nothing about the key bytes ever reaches the
+/// webview or this process. `None` means the user cancelled, which is not an
+/// error — the caller keeps whatever path it already had.
+#[tauri::command]
+#[specta::specta]
+pub async fn hosts_pick_key_file(
+    state: State<'_, AppState>,
+) -> Result<Option<String>, CommandError> {
+    let picked = pick_file_owned(&state.app, || {
+        rfd::FileDialog::new()
+            .set_title("选择 SSH 私钥文件")
+            .add_filter(
+                "SSH 私钥",
+                &["pem", "key", "ed25519", "rsa", "ppk", "openssh"],
+            )
+            .add_filter("所有文件", &["*"])
+    })
+    .await?;
+
+    Ok(picked.map(|path| path.to_string_lossy().into_owned()))
 }
 
 // --- Sessions (contract §6.3, delivered in P1c) ----------------------------
@@ -1250,6 +1375,313 @@ pub async fn terminal_detach(
     Ok(())
 }
 
+// --- File upload (contract §6.7, v1.7) -------------------------------------
+
+/// Opens the native file picker for an upload.
+///
+/// Returns an opaque, single-use token plus display metadata. The absolute path
+/// stays in [`crate::ssh::sftp::LocalFiles`]: the webview never receives it, so a
+/// compromised webview cannot ask `upload_start` to read a different file.
+#[tauri::command]
+#[specta::specta]
+pub async fn transfer_pick_local_file(
+    state: State<'_, AppState>,
+) -> Result<Option<LocalFileSelection>, CommandError> {
+    let picked = pick_file_owned(&state.app, || {
+        rfd::FileDialog::new().set_title("选择要上传的文件")
+    })
+    .await?;
+
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "未命名文件".to_string());
+    let size_bytes = std::fs::metadata(&path).map(|data| data.len()).unwrap_or(0);
+
+    let mut files = state
+        .local_files
+        .lock()
+        .map_err(|_| CommandError::internal("本地文件选择状态当前不可用。"))?;
+    Ok(Some(files.insert(path, file_name, size_bytes)))
+}
+
+/// Uploads one picked file to the session's host over SFTP.
+///
+/// Contract §6.7: the argument list deliberately has no local path, only the
+/// token. This command returns as soon as the transfer is accepted; progress and
+/// the terminal outcome arrive on `progress`.
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_start(
+    session_id: String,
+    local_token: String,
+    remote_path: String,
+    overwrite: bool,
+    progress: Channel<UploadEvent>,
+    state: State<'_, AppState>,
+) -> Result<UploadInfo, CommandError> {
+    // Validate everything the webview controls before consuming the token: a
+    // rejected request must not burn the user's selection.
+    crate::types::transfer::validate_remote_path(&remote_path)?;
+    let transport = crate::ssh::sftp::transport_for(&state.sessions, &session_id)?;
+    let host_id = {
+        let sessions = session_lock(&state)?;
+        sessions
+            .get(&session_id)
+            .map(|session| session.host_id.clone())
+            .ok_or_else(|| CommandError::new(ErrorCode::NotConnected, "该会话不存在或已断开。"))?
+    };
+
+    // Claim the session slot *before* consuming the token: a busy session must
+    // not burn the user's selection, otherwise the picker has to be reopened for
+    // no reason.
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    let handle = {
+        let mut uploads = state
+            .uploads
+            .lock()
+            .map_err(|_| CommandError::internal("文件传输状态当前不可用。"))?;
+        uploads.begin(&session_id, &transfer_id)?
+    };
+
+    let picked = match state
+        .local_files
+        .lock()
+        .map_err(|_| CommandError::internal("本地文件选择状态当前不可用。"))?
+        .take(&local_token)
+    {
+        Ok(picked) => picked,
+        Err(error) => {
+            // Release the slot we just claimed so the failure leaves no trace.
+            if let Ok(mut uploads) = state.uploads.lock() {
+                uploads.finish(&session_id, &transfer_id);
+            }
+            return Err(error);
+        }
+    };
+
+    tracing::info!(
+        %session_id,
+        %transfer_id,
+        size_bytes = picked.size_bytes(),
+        "upload accepted"
+    );
+
+    let info = UploadInfo {
+        transfer_id: transfer_id.clone(),
+        session_id: session_id.clone(),
+        remote_path: remote_path.clone(),
+        file_name: picked.file_name().to_string(),
+        size_bytes: picked.size_bytes(),
+        started_at: crate::storage::now_rfc3339_millis(),
+    };
+
+    // Audit `started` before any byte is written; best effort, because a manual
+    // transfer must not be blocked by a missing audit key (§10.3).
+    record_transfer(
+        &state.audit_sink(),
+        &session_id,
+        &host_id,
+        &crate::ssh::sftp::describe(&info),
+        crate::types::audit::AuditOutcome::Started,
+        None,
+        None,
+    );
+
+    spawn_upload(
+        transport,
+        state.app.clone(),
+        Arc::clone(&state.uploads),
+        handle,
+        picked,
+        info.clone(),
+        overwrite,
+        progress,
+        host_id,
+        state.audit_sink(),
+    );
+
+    Ok(info)
+}
+
+/// Cancels one upload. Idempotent: unknown or already finished ids succeed.
+#[tauri::command]
+#[specta::specta]
+pub async fn upload_cancel(
+    transfer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let mut uploads = state
+        .uploads
+        .lock()
+        .map_err(|_| CommandError::internal("文件传输状态当前不可用。"))?;
+    uploads.cancel(&transfer_id);
+    Ok(())
+}
+
+/// Writes one `fileTransfer` audit row. Failures are logged, never propagated.
+fn record_transfer(
+    sink: &crate::audit::record::AuditSink,
+    session_id: &str,
+    host_id: &str,
+    command: &str,
+    outcome: crate::types::audit::AuditOutcome,
+    exit_code: Option<i32>,
+    duration_ms: Option<u32>,
+) {
+    sink.best_effort(crate::audit::NewEntry {
+        kind: crate::types::audit::AuditKind::FileTransfer,
+        actor: crate::types::audit::AuditActor::Human,
+        session_id: Some(session_id),
+        host_id: Some(host_id),
+        conversation_id: None,
+        proposal_id: None,
+        command: Some(command),
+        risk_level: None,
+        capabilities: vec![crate::types::approval::CapabilityTag::WriteFile],
+        decision: None,
+        effective_scope: None,
+        confirmed_by: None,
+        exit_code,
+        duration_ms,
+        outcome,
+    });
+}
+
+/// Background driver: opens SFTP, transfers, releases the slot, writes the
+/// closing audit row.
+///
+/// It takes only owned, cloneable handles so it can outlive the command that
+/// started it: an in-flight upload must not keep a `State<'_>` borrow alive.
+#[allow(clippy::too_many_arguments)]
+fn spawn_upload(
+    transport: crate::ssh::sftp::Transport,
+    app: tauri::AppHandle,
+    uploads: Arc<std::sync::Mutex<crate::ssh::sftp::UploadRegistry>>,
+    handle: crate::ssh::sftp::ActiveUploadHandle,
+    picked: crate::ssh::sftp::PickedFile,
+    info: UploadInfo,
+    overwrite: bool,
+    progress: Channel<UploadEvent>,
+    host_id: String,
+    audit: crate::audit::record::AuditSink,
+) {
+    use crate::types::transfer::UploadOutcome;
+
+    tauri::async_runtime::spawn(async move {
+        let session_id = info.session_id.clone();
+        let transfer_id = info.transfer_id.clone();
+        // Taken out so the pre-check failure path can still deliver the one
+        // `finished` event the channel contract promises (§8.3).
+        let mut progress = Some(progress);
+
+        // Stage 1: open the subsystem and resolve the remote path. A failure
+        // here happens before any byte is written, so it is reported directly
+        // instead of leaving the UI waiting for a terminal event.
+        let prelude: Result<(russh_sftp::client::SftpSession, String), CommandError> = async {
+            let sftp = {
+                let guard = transport.lock().await;
+                crate::ssh::sftp::open_subsystem(&guard).await?
+            };
+            match crate::ssh::sftp::normalise_remote_path(&sftp, &info.remote_path).await {
+                Ok(remote) => Ok((sftp, remote)),
+                Err(error) => {
+                    let _ = sftp.close().await;
+                    Err(error)
+                }
+            }
+        }
+        .await;
+
+        let result = match prelude {
+            Err(error) => {
+                if let Some(channel) = progress.take() {
+                    crate::ssh::sftp::fail_before_transfer(
+                        channel,
+                        &transfer_id,
+                        &info.remote_path,
+                        info.size_bytes,
+                        error.clone(),
+                    );
+                }
+                Err(error)
+            }
+            Ok((sftp, remote)) => {
+                let report = crate::ssh::sftp::run_upload(
+                    &sftp,
+                    &picked,
+                    &remote,
+                    overwrite,
+                    progress.take().expect("progress channel"),
+                    &transfer_id,
+                    &handle,
+                )
+                .await;
+                // Closing the subsystem is best effort: the transport stays open
+                // for the PTY and AI tools (§6.3).
+                let _ = sftp.close().await;
+                Ok(report)
+            }
+        };
+
+        let (command, outcome, exit_code, duration_ms, log_error) = match result {
+            Ok(report) => {
+                let outcome = match report.outcome {
+                    UploadOutcome::Completed => crate::types::audit::AuditOutcome::Transferred,
+                    UploadOutcome::Cancelled => crate::types::audit::AuditOutcome::Cancelled,
+                    UploadOutcome::Failed => crate::types::audit::AuditOutcome::Failed,
+                };
+                let _ = report.transferred_bytes;
+                (
+                    crate::ssh::sftp::describe(&info),
+                    outcome,
+                    None,
+                    Some(report.duration_ms),
+                    report.error,
+                )
+            }
+            Err(error) => (
+                crate::ssh::sftp::describe(&info),
+                crate::types::audit::AuditOutcome::Failed,
+                None,
+                None,
+                Some(error),
+            ),
+        };
+
+        record_transfer(
+            &audit,
+            &session_id,
+            &host_id,
+            &command,
+            outcome,
+            exit_code,
+            duration_ms,
+        );
+        if let Some(error) = log_error {
+            tracing::info!(
+                %session_id,
+                %transfer_id,
+                code = ?error.code,
+                "upload did not complete"
+            );
+        }
+
+        // Release the session slot so the next upload can start. Also cancelled
+        // uploads reach this point: the transfer loop checks the flag at each
+        // chunk boundary and then reports `cancelled`.
+        if let Ok(mut registry) = uploads.lock() {
+            registry.finish(&session_id, &transfer_id);
+        }
+        // `app` is kept alive for the whole task so an application shutdown
+        // cannot outlive an in-flight write; dropping it here is the last use.
+        drop(app);
+    });
+}
+
 // --- AI (contract §6.4, delivered in P3) -----------------------------------
 
 #[tauri::command]
@@ -1280,6 +1712,7 @@ pub async fn ai_send_message(
     session_id: String,
     text: String,
     on_event: Channel<AiEvent>,
+    model: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AiRunHandle, CommandError> {
     // Only a connected session may start a run: a disconnected one has no live
@@ -1299,7 +1732,14 @@ pub async fn ai_send_message(
     };
 
     let text = validate_ai_text(&text)?;
+    // Per-run override (contract v1.5): affects this run only and is never
+    // written back to settings. Validation happens before the run slot is taken.
+    let model_override = crate::settings::resolve_model_override(model.as_deref())
+        .map_err(|error| CommandError::invalid_argument(error.message).with_field(error.field))?;
     let config = llm_request_config(&state)?;
+    // The run's model is pinned here, once: every model turn inside the run —
+    // including the turns after a tool result — must use the same model.
+    let model = model_override.unwrap_or(config.model);
     let run = state.ai.begin_run(&session_id, text)?;
     let handle = run.handle.clone();
 
@@ -1340,7 +1780,7 @@ pub async fn ai_send_message(
         request: crate::ai::provider::LlmRequest {
             provider: config.provider,
             base_url: config.base_url,
-            model: config.model,
+            model,
             api_key: config.api_key,
             messages: Vec::new(),
             tools: Vec::new(),
@@ -1373,31 +1813,32 @@ fn ai_session(state: &State<'_, AppState>, session_id: &str) -> Result<SessionIn
         .ok_or_else(|| CommandError::not_found("该会话不存在，可能已关闭。"))
 }
 
-/// Resolved, validated model configuration for one run.
-struct LlmRequestConfig {
+/// Saved provider settings that do not depend on the model name.
+///
+/// Model discovery and the pre-save self-test must work before any model is
+/// saved (`contract.md` §6.6, v1.5), so "a model must exist" is *not* part of
+/// reading the provider. Callers that need a model ask [`require_model`] or
+/// [`probe_model`] explicitly; the saved name is returned as stored so they do
+/// not have to read settings twice.
+struct LlmProviderConfig {
     provider: crate::types::settings::LlmProvider,
     base_url: String,
     model: String,
     api_key: Option<zeroize::Zeroizing<String>>,
 }
 
-/// Re-derives the provider configuration on every send (contract §6.4).
+/// Re-derives the provider configuration on every command (contract §6.4).
 ///
-/// Nothing is cached: a settings change takes effect on the next message, and a
-/// missing model or key fails closed instead of calling a default endpoint.
-fn llm_request_config(state: &State<'_, AppState>) -> Result<LlmRequestConfig, CommandError> {
+/// Nothing is cached: a settings change takes effect on the next call, and an
+/// unusable base URL or a missing key fails closed instead of calling a default
+/// endpoint.
+fn llm_provider_config(state: &State<'_, AppState>) -> Result<LlmProviderConfig, CommandError> {
     let llm = {
         let connection = database(state)?;
         crate::settings::load_llm(&connection)
             .map_err(|_| CommandError::internal("读取模型设置时出错。"))?
     };
 
-    if llm.model.trim().is_empty() {
-        return Err(CommandError::new(
-            ErrorCode::ProviderNotConfigured,
-            "尚未配置模型名称，请前往设置填写。",
-        ));
-    }
     if crate::settings::validate_base_url(&llm.base_url).is_err() {
         return Err(CommandError::new(
             ErrorCode::ProviderNotConfigured,
@@ -1418,11 +1859,58 @@ fn llm_request_config(state: &State<'_, AppState>) -> Result<LlmRequestConfig, C
         ));
     }
 
-    Ok(LlmRequestConfig {
+    Ok(LlmProviderConfig {
         provider: llm.provider,
         base_url: llm.base_url,
         model: llm.model,
         api_key,
+    })
+}
+
+/// Resolved, validated model configuration for one run.
+struct LlmRequestConfig {
+    provider: crate::types::settings::LlmProvider,
+    base_url: String,
+    model: String,
+    api_key: Option<zeroize::Zeroizing<String>>,
+}
+
+/// The saved default model, which a run cannot go without.
+fn require_model(saved_model: &str) -> Result<String, CommandError> {
+    let model = saved_model.trim();
+    if model.is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::ProviderNotConfigured,
+            "尚未配置模型名称，请前往设置填写。",
+        ));
+    }
+    Ok(model.to_string())
+}
+
+/// Model for one self-test probe (`contract.md` §6.6, v1.5).
+///
+/// A candidate supplied before saving wins over the saved default: that is the
+/// whole point of the override, so an empty saved model must not short-circuit
+/// it. With no candidate the strict rule still applies.
+fn probe_model(saved_model: &str, override_model: Option<String>) -> Result<String, CommandError> {
+    match override_model {
+        Some(model) => Ok(model),
+        None => require_model(saved_model),
+    }
+}
+
+/// Resolves the configuration for one AI run.
+///
+/// A run always needs a model: `ai_send_message` applies its per-run override
+/// after this check, so the saved default must exist (§6.4, v1.5).
+fn llm_request_config(state: &State<'_, AppState>) -> Result<LlmRequestConfig, CommandError> {
+    let config = llm_provider_config(state)?;
+    let model = require_model(&config.model)?;
+    Ok(LlmRequestConfig {
+        provider: config.provider,
+        base_url: config.base_url,
+        model,
+        api_key: config.api_key,
     })
 }
 
@@ -1684,19 +2172,23 @@ const LLM_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15)
 /// Model connectivity self-test (`contract.md` §6.6).
 ///
 /// Uses the **saved** configuration so a test can never run against form values
-/// the user has not committed. One minimal request goes through the same provider
+/// the user has not committed. The optional `model` (v1.5) overrides only the
+/// model name for this one probe — useful to check a candidate before saving —
+/// and is never persisted. One minimal request goes through the same provider
 /// client as a real run; nothing is persisted, no conversation or audit row is
 /// created, and the preview is redacted and capped in `ai::provider::probe`.
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_test_llm(state: State<'_, AppState>) -> Result<LlmTestResult, CommandError> {
-    let config = llm_request_config(&state)?;
-    let probe = crate::ai::provider::probe(
-        config.provider,
-        &config.base_url,
-        &config.model,
-        config.api_key,
-    );
+pub async fn settings_test_llm(
+    model: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<LlmTestResult, CommandError> {
+    let override_model = crate::settings::resolve_model_override(model.as_deref())
+        .map_err(|error| CommandError::invalid_argument(error.message).with_field(error.field))?;
+    let config = llm_provider_config(&state)?;
+    let model = probe_model(&config.model, override_model)?;
+    let probe =
+        crate::ai::provider::probe(config.provider, &config.base_url, &model, config.api_key);
     match tokio::time::timeout(LLM_TEST_TIMEOUT, probe).await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(error)) => Err(crate::ai::provider_error(error)),
@@ -1704,6 +2196,32 @@ pub async fn settings_test_llm(state: State<'_, AppState>) -> Result<LlmTestResu
             ErrorCode::Timeout,
             "模型自检超时，请检查模型地址、网络或模型是否已加载。",
         )),
+    }
+}
+
+/// Total budget for one model-list query (`contract.md` §6.6, v1.5).
+const LLM_MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Lists the models the saved provider advertises (`contract.md` §6.6, v1.5).
+///
+/// Read-only discovery: no conversation, no tools, no settings write, no audit
+/// row. A failure is reported as `source: "unavailable"` with an empty list so
+/// the UI falls back to free-text entry; it must never claim "no models exist".
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_list_models(
+    state: State<'_, AppState>,
+) -> Result<LlmModelCatalog, CommandError> {
+    // Discovery must work before any model is saved: that is what the list is
+    // for. Reading the provider without the model precondition is deliberate.
+    let config = llm_provider_config(&state)?;
+    let query = crate::ai::provider::list_models(config.provider, &config.base_url, config.api_key);
+    match tokio::time::timeout(LLM_MODEL_LIST_TIMEOUT, query).await {
+        Ok(Ok(Some(models))) => Ok(crate::settings::model_catalog(models, true)),
+        // The endpoint answered but the payload was not a model list, a provider
+        // error occurred, or the call timed out: all mean "cannot enumerate".
+        Ok(_) => Ok(crate::settings::model_catalog(Vec::<String>::new(), false)),
+        Err(_) => Ok(crate::settings::model_catalog(Vec::<String>::new(), false)),
     }
 }
 
@@ -1719,9 +2237,10 @@ mod tests {
     }
 
     #[test]
-    fn command_surface_matches_contract_v1_1() {
-        // 30 commands, `contract.md` §6.1.
-        assert_eq!(ALL_COMMANDS.len(), 30);
+    fn command_surface_matches_contract_v1_7() {
+        // 35 commands, `contract.md` §6.1 (v1.7 added the three transfer
+        // commands: pick, start, cancel).
+        assert_eq!(ALL_COMMANDS.len(), 35);
 
         let expected = [
             "hosts_list",
@@ -1732,6 +2251,10 @@ mod tests {
             "hosts_credentials_set",
             "hosts_credentials_status",
             "hosts_credentials_clear",
+            "hosts_pick_key_file",
+            "transfer_pick_local_file",
+            "upload_start",
+            "upload_cancel",
             "sessions_list",
             "session_connect",
             "session_resolve_host_key",
@@ -1754,6 +2277,7 @@ mod tests {
             "settings_set_api_key",
             "settings_clear_api_key",
             "settings_test_llm",
+            "settings_list_models",
         ];
         assert_eq!(ALL_COMMANDS, expected);
     }
@@ -1861,6 +2385,76 @@ mod tests {
         assert!(!json.contains("keyPath"));
         assert!(!json.contains("createdAt"));
         assert!(!json.contains(".ssh"));
+    }
+
+    #[test]
+    fn a_picked_path_is_returned_and_a_real_cancel_is_not_an_error() {
+        use std::path::PathBuf;
+        use std::time::Duration;
+
+        let picked = classify_pick_result(
+            Some(PathBuf::from("C:/keys/id_ed25519")),
+            Duration::from_secs(3),
+        )
+        .expect("pick");
+        assert_eq!(picked, Some(PathBuf::from("C:/keys/id_ed25519")));
+
+        // A dialog the user genuinely dismissed must not look like a failure.
+        assert_eq!(
+            classify_pick_result(None, Duration::from_secs(2)).expect("cancel"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_dialog_that_never_opened_is_reported_instead_of_silently_cancelled() {
+        use std::time::Duration;
+
+        // rfd folds every failure into `None`, so an immediate `None` is the only
+        // signal that the picker broke. Reporting `unavailable` is what stops the
+        // UI from looking like the button did nothing.
+        let error = classify_pick_result(None, Duration::from_millis(3))
+            .expect_err("immediate close must be an error");
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.message.contains("文件选择框"));
+        // The hint keeps a fallback path available when the dialog is broken.
+        assert!(error.message.contains("手动填写路径"));
+    }
+
+    #[test]
+    fn a_probe_can_validate_a_candidate_before_any_model_is_saved() {
+        // contract v1.5: the override exists for "check a candidate, then save".
+        // Requiring the saved default first would defeat it on a fresh install,
+        // where the default model is deliberately empty.
+        assert_eq!(
+            probe_model("", Some("candidate-model".to_string())).expect("candidate"),
+            "candidate-model"
+        );
+        assert_eq!(
+            probe_model("   ", Some("candidate-model".to_string())).expect("candidate"),
+            "candidate-model"
+        );
+    }
+
+    #[test]
+    fn a_probe_without_a_candidate_falls_back_to_the_saved_model() {
+        assert_eq!(
+            probe_model(" saved-model ", None).expect("saved"),
+            "saved-model"
+        );
+        let missing = probe_model("", None).expect_err("no model");
+        assert_eq!(missing.code, ErrorCode::ProviderNotConfigured);
+    }
+
+    #[test]
+    fn a_run_still_requires_a_saved_model() {
+        // Only the model-free callers (discovery and probe overrides) are
+        // relaxed; a run without any model must keep failing closed.
+        assert_eq!(require_model("saved-model").expect("saved"), "saved-model");
+        assert_eq!(
+            require_model(" ").expect_err("missing").code,
+            ErrorCode::ProviderNotConfigured
+        );
     }
 
     #[test]

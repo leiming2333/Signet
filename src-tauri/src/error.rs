@@ -44,6 +44,11 @@ pub enum ErrorCode {
     PtyUnavailable,
     HostInUse,
 
+    // File transfer (§4.2, v1.7)
+    SftpUnavailable,
+    RemotePathDenied,
+    TransferBusy,
+
     // Approval and policy (§4.3)
     ApprovalRequired,
     ApprovalNotFound,
@@ -89,6 +94,8 @@ impl ErrorCode {
             | ErrorCode::TerminalAlreadyAttached
             | ErrorCode::PtyUnavailable
             | ErrorCode::HostInUse
+            | ErrorCode::SftpUnavailable
+            | ErrorCode::RemotePathDenied
             | ErrorCode::ApprovalRequired
             | ErrorCode::ApprovalNotFound
             | ErrorCode::ApprovalAlreadyDecided
@@ -113,6 +120,7 @@ impl ErrorCode {
             | ErrorCode::SessionBusy
             | ErrorCode::ReconnectFailed
             | ErrorCode::TerminalNotAttached
+            | ErrorCode::TransferBusy
             | ErrorCode::ApprovalExpired
             | ErrorCode::RunBusy
             | ErrorCode::RunCancelled

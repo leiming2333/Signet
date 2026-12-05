@@ -164,7 +164,7 @@ describe("in-memory BackendClient", () => {
     runtime.controls!.disconnect(session.sessionId);
     runtime.controls!.setFaults({ connection: "hostUnreachable" });
     await expect(runtime.client.commands.sessionReconnect(session.sessionId)).rejects.toMatchObject({ code: "hostUnreachable" });
-    await expect(runtime.client.commands.aiSendMessage(session.sessionId, "旧会话", runtime.client.channels.ai(() => {}))).rejects.toMatchObject({ code: "notConnected" });
+    await expect(runtime.client.commands.aiSendMessage(session.sessionId, "旧会话", runtime.client.channels.ai(() => {}), null)).rejects.toMatchObject({ code: "notConnected" });
     runtime.controls!.setFaults({ connection: "none" });
     const next = await runtime.client.commands.sessionReconnect(session.sessionId);
     expect(next.sessionId).not.toBe(session.sessionId);
@@ -241,7 +241,7 @@ describe("in-memory BackendClient", () => {
     const { session } = await connected(runtime);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const channel = runtime.client.channels.ai(() => { throw new Error("sensitive-stream-fixture"); });
-    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel);
+    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel, null);
     await vi.advanceTimersByTimeAsync(35);
     expect(channel.closed).toBe(true);
     expect(log).not.toHaveBeenCalled();
@@ -257,7 +257,7 @@ describe("in-memory BackendClient", () => {
       if (event.type === "proposalCreated") proposalId = event.proposal.proposalId;
       if (event.type === "approvalResolved") channel.dispose();
     });
-    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel);
+    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel, null);
     await vi.advanceTimersByTimeAsync(35);
     const pending = runtime.client.commands.approvalDecide(proposalId, { kind: "allowOnce" });
     runtime.confirmation.respond(runtime.confirmation.store.getState().pending!.requestId, "allowOnce");
@@ -280,6 +280,62 @@ describe("in-memory BackendClient", () => {
     runtime.controls!.setFaults({ auditBroken: true });
     expect(await runtime.client.commands.auditVerify()).toMatchObject({ valid: false, firstBrokenSeq: 1 });
     expect(Object.keys(runtime.client.commands).some((name) => /audit.*(?:Delete|Update|Repair)/.test(name))).toBe(false);
+  });
+
+  it("input limits and validation order match the backend", async () => {
+    // The backend measures the trimmed prompt in UTF-8 bytes (`ai::MAX_USER_TEXT_BYTES`
+    // = 16 KiB). Counting characters here would let a long CJK prompt pass the
+    // mock and fail against the real adapter.
+    const { session } = await connected(runtime);
+    const channel = () => runtime.client.channels.ai(() => {});
+    await expect(
+      runtime.client.commands.aiSendMessage(session.sessionId, "a".repeat(16 * 1024 + 1), channel(), null),
+    ).rejects.toMatchObject({ code: "invalidArgument", details: { field: "text" } });
+    // 6000 CJK characters are 18 000 bytes: under the old 65 536-character
+    // check this was accepted.
+    await expect(
+      runtime.client.commands.aiSendMessage(session.sessionId, "中".repeat(6000), channel(), null),
+    ).rejects.toMatchObject({ code: "invalidArgument", details: { field: "text" } });
+
+    const run = await runtime.client.commands.aiSendMessage(
+      session.sessionId,
+      "中".repeat(5000), // 15 000 bytes: within the backend's limit
+      channel(),
+      null,
+    );
+    await runtime.client.commands.aiCancelRun(run.runId);
+    await vi.advanceTimersByTimeAsync(50);
+  });
+
+  it("reports the text field before the model configuration", async () => {
+    // `ai_send_message` validates the prompt before it resolves the provider, so
+    // an empty prompt is `invalidArgument(field: text)` even when no model is
+    // configured. The mock must not invert that precedence.
+    await runtime.client.commands.settingsUpdateLlm({
+      provider: "openaiCompatible", baseUrl: "https://api.example.com", model: "gpt-candidate",
+    });
+    const { session } = await connected(runtime);
+    await expect(
+      runtime.client.commands.aiSendMessage(session.sessionId, "   ", runtime.client.channels.ai(() => {}), null),
+    ).rejects.toMatchObject({ code: "invalidArgument", details: { field: "text" } });
+    await expect(
+      runtime.client.commands.aiSendMessage(session.sessionId, "有效问题", runtime.client.channels.ai(() => {}), null),
+    ).rejects.toMatchObject({ code: "providerNotConfigured" });
+  });
+
+  it("validates a self-test candidate before the saved configuration", async () => {
+    // contract v1.5: a candidate model may be checked before it is saved, so the
+    // override is validated first. Discovery needs no model at all; both still
+    // fail closed on a missing OpenAI key.
+    await runtime.client.commands.settingsUpdateLlm({
+      provider: "openaiCompatible", baseUrl: "https://api.example.com", model: "gpt-candidate",
+    });
+    await expect(runtime.client.commands.settingsTestLlm("bad\u0007model"))
+      .rejects.toMatchObject({ code: "invalidArgument", details: { field: "model" } });
+    await expect(runtime.client.commands.settingsTestLlm(null))
+      .rejects.toMatchObject({ code: "providerNotConfigured" });
+    await expect(runtime.client.commands.settingsListModels())
+      .rejects.toMatchObject({ code: "providerNotConfigured" });
   });
 
   it("does not expose development fault switches in production", () => {

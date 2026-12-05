@@ -103,7 +103,7 @@ export default function ApprovalCard({
   return (
     <article className={`approval-card approval-risk-${proposal.risk.level}`} aria-labelledby={`approval-title-${proposal.proposalId}`}>
       <header className="approval-header">
-        <div>
+        <div className="approval-header-main">
           <p className="approval-eyebrow">AI 命令提议 · 需要人工决策</p>
           <h2 id={`approval-title-${proposal.proposalId}`}>命令审批</h2>
         </div>
@@ -116,6 +116,21 @@ export default function ApprovalCard({
         </p>
       )}
 
+      {/*
+        The command is the thing being approved, so it comes first and gets the
+        strongest visual weight. It is rendered as text only.
+      */}
+      <section className="approval-command-block" aria-label="待审批命令">
+        <h3>命令</h3>
+        <pre className="approval-command">{textOrMissing(proposal.command)}</pre>
+      </section>
+
+      {/*
+        Which facts come first is an approval-safety decision, not a style one:
+        the host, the intent, what the command touches and how to undo it must be
+        readable before any scrolling in a narrow pane. Everything else is still
+        rendered below, in the same card.
+      */}
       <dl className="approval-facts">
         <div>
           <dt>主机</dt>
@@ -128,20 +143,23 @@ export default function ApprovalCard({
           <dd>{textOrMissing(proposal.purpose)}</dd>
         </div>
         <div>
-          <dt>能力</dt>
-          <dd>{capabilities.length ? capabilities.map((capability) => capabilityLabels[capability]).join("、") : "未提供"}</dd>
-        </div>
-        <div>
-          <dt>风险摘要</dt>
-          <dd>{textOrMissing(proposal.risk.summary)}</dd>
-        </div>
-        <div>
           <dt>影响范围</dt>
           <dd>{textOrMissing(proposal.risk.impact)}</dd>
         </div>
         <div>
           <dt>回滚方式</dt>
           <dd>{proposal.risk.rollback?.trim() ? redactForDisplay(proposal.risk.rollback) : "无自动回滚"}</dd>
+        </div>
+      </dl>
+
+      <dl className="approval-facts approval-facts-extra">
+        <div>
+          <dt>能力</dt>
+          <dd>{capabilities.length ? capabilities.map((capability) => capabilityLabels[capability]).join("、") : "未提供"}</dd>
+        </div>
+        <div>
+          <dt>风险摘要</dt>
+          <dd>{textOrMissing(proposal.risk.summary)}</dd>
         </div>
         <div>
           <dt>有效期</dt>
@@ -165,11 +183,6 @@ export default function ApprovalCard({
           </ul>
         </section>
       )}
-
-      <section className="approval-command-block" aria-label="待审批命令">
-        <h3>命令</h3>
-        <pre className="approval-command">{textOrMissing(proposal.command)}</pre>
-      </section>
 
       {safeResult ? (
         <section className="approval-result" role="status" aria-live="polite">

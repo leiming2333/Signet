@@ -1,4 +1,5 @@
-import type { AppSettings, LlmSettingsInput } from "../../../bindings";
+import type { AppSettings, LlmModelCatalog, LlmSettingsInput } from "../../../bindings";
+import { PROVIDER_PROFILES } from "../../settings/model-presets";
 import { commandError } from "../../errors";
 import type { MockFaults } from "./faults";
 import { assertKnownFields, clone } from "./support";
@@ -19,9 +20,38 @@ export function createSettings(faults: () => MockFaults) {
     if (error !== "none") throw commandError(error, error !== "providerAuthFailed", error === "providerRateLimited" ? { retryAfterMs: 1000 } : undefined);
   };
 
+  /**
+   * Mirrors `settings::resolve_model_override`: a blank per-run model means
+   * "use the saved default", anything else is trimmed and validated with the
+   * same rules as the settings page.
+   */
+  const resolveModelOverride = (model: string | null | undefined): string | undefined => {
+    if (typeof model !== "string") return undefined;
+    const trimmed = model.trim();
+    if (!trimmed) return undefined;
+    if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+      throw commandError("invalidArgument", false, { field: "model" });
+    }
+    if (trimmed.length > 128) throw commandError("invalidArgument", false, { field: "model" });
+    return trimmed;
+  };
+
+  /** The mock advertises the same presets the UI offers; it never contacts a provider. */
+  const modelCatalog = (): LlmModelCatalog => {
+    const error = faults().model;
+    if (error !== "none") return { models: [], source: "unavailable" };
+    const names = PROVIDER_PROFILES[value.llm.provider].presets.map((preset) => preset.model);
+    // Include the saved model so the catalogue is honest about what is in use.
+    return {
+      models: [...new Set([...names, value.llm.model].filter(Boolean))].sort(),
+      source: "provider",
+    };
+  };
+
   return {
     dispose() { value.llm.apiKeyConfigured = false; },
     requireModel,
+    resolveModelOverride,
     commands: {
       settingsGet: async () => view(),
       settingsUpdateLlm: async (input: LlmSettingsInput) => {
@@ -54,13 +84,23 @@ export function createSettings(faults: () => MockFaults) {
         value.llm.apiKeyConfigured = false;
         return view();
       },
-      settingsTestLlm: async () => {
-        // Same validation order as Rust: saved config first, then the provider
-        // failure fixtures. Nothing is persisted and no conversation is touched.
+      settingsTestLlm: async (model: string | null) => {
+        // Same order as Rust: a candidate model may be checked before it is
+        // saved, so the override is validated first and only then does the
+        // saved provider configuration get a say.
+        resolveModelOverride(model);
         requireModel();
         const latencyMs = 120;
         await new Promise((resolve) => setTimeout(resolve, latencyMs));
         return { latencyMs, replyPreview: "OK（模拟自检回复，未联网）" };
+      },
+      settingsListModels: async () => {
+        // Discovery still needs a usable endpoint/key, but not a saved model:
+        // its purpose is to help pick one.
+        if (value.llm.provider === "openaiCompatible" && !value.llm.apiKeyConfigured) {
+          throw commandError("providerNotConfigured");
+        }
+        return clone(modelCatalog());
       },
     },
   };

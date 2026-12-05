@@ -1,6 +1,6 @@
 import type { Channel } from "@tauri-apps/api/core";
 
-import type { AiEvent, commands, events } from "../../bindings";
+import type { AiEvent, UploadEvent, commands, events } from "../../bindings";
 
 export type RuntimeMode = "mock" | "real";
 
@@ -82,6 +82,20 @@ export interface BackendClient {
   readonly channels: {
     terminal(handler: (payload: ArrayBuffer) => void): RuntimeChannel<ArrayBuffer>;
     ai(handler: (payload: AiEvent) => void): RuntimeChannel<AiEvent>;
+    /**
+     * Progress channel for one upload (`contract.md` §8.3). Created by the
+     * component that starts the transfer; the backend sends `started`,
+     * `progress` and exactly one `finished`.
+     */
+    upload(handler: (payload: UploadEvent) => void): RuntimeChannel<UploadEvent>;
   };
+  /**
+   * Whether this backend actually delivers a command.
+   *
+   * The UI asks the client, not the adapter module: importing `real.ts` to read
+   * its delivered-command list would pull the Tauri adapter into every chunk
+   * and defeat the dynamic split in `index.ts`.
+   */
+  supports(name: keyof BackendCommands): boolean;
   dispose(): void;
 }

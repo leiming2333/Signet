@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { HostDetail, HostInput, HostSummary } from "../bindings";
 import ConfirmDialog from "../components/common/ConfirmDialog";
+import Icon from "../components/common/Icon";
 import HostCard from "../components/hosts/HostCard";
 import HostFormDialog from "../components/hosts/HostFormDialog";
 import type { ErrorView } from "../lib/errors";
@@ -24,13 +25,16 @@ function LoadingPanel({ text }: { text: string }) {
 function ErrorPanel({ error, onRetry, retryLabel }: { error: ErrorView; onRetry: () => void; retryLabel: string }) {
   return (
     <section className="panel error-panel" role="alert">
-      <p className="panel-eyebrow">操作未完成</p>
-      <h2>{error.title}</h2>
-      <p>{error.recovery}</p>
-      <p className="panel-error-code">错误码：{error.code}</p>
-      <button type="button" className="ghost-button small" onClick={onRetry}>
-        {retryLabel}
-      </button>
+      <Icon name="alert" size={18} className="panel-state-icon" />
+      <div>
+        <p className="panel-eyebrow">操作未完成</p>
+        <h2>{error.title}</h2>
+        <p>{error.recovery}</p>
+        <p className="panel-error-code">错误码：{error.code}</p>
+        <button type="button" className="ghost-button small" onClick={onRetry}>
+          {retryLabel}
+        </button>
+      </div>
     </section>
   );
 }
@@ -125,6 +129,17 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
     return ok;
   };
 
+  /**
+   * Contract v1.6: the backend returns a path string only. A cancelled picker
+   * resolves to `null`; a picker that cannot open rejects and the dialog keeps
+   * manual entry available.
+   */
+  const pickKeyFile = async (): Promise<string | null> => {
+    const client = runtime?.client;
+    if (!client) return null;
+    return client.commands.hostsPickKeyFile();
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     const ok = await remove(deleteTarget.hostId);
@@ -183,9 +198,12 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
           </p>
         </div>
         <div className="page-header-actions">
-          <span className="page-safety-pill"><span aria-hidden="true">●</span> 本地优先 · 安全边界已启用</span>
+          <span className="page-safety-pill">
+            <span aria-hidden="true">●</span> 本地优先 · 安全边界已启用
+          </span>
           <button type="button" className="primary-button page-action" disabled={!runtimeReady || busy || status === "loading"} onClick={openCreate}>
-            <span aria-hidden="true">＋</span> 添加主机
+            <Icon name="plus" size={14} />
+            添加主机
           </button>
         </div>
       </header>
@@ -226,10 +244,13 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
 
       {status === "ready" && hosts.length === 0 && (
         <section className="panel empty-panel">
-          <div className="empty-panel-mark" aria-hidden="true">&gt;_</div>
+          <div className="empty-panel-mark" aria-hidden="true">
+            &gt;_
+          </div>
           <h2>还没有主机</h2>
           <p>添加第一台主机，只保存名称、地址、端口和认证方式。不会在这里收集任何秘密。</p>
           <button type="button" className="primary-button page-action" disabled={busy} onClick={openCreate}>
+            <Icon name="plus" size={14} />
             添加第一台主机
           </button>
         </section>
@@ -246,17 +267,22 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
               {normalizedQuery ? `${filteredHosts.length} / ${hosts.length} 台主机` : `${hosts.length} 台主机`}
             </span>
           </div>
+
           <label className="field hosts-search">
             <span>搜索主机</span>
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="按名称、地址或用户名筛选"
-              autoComplete="off"
-              spellCheck={false}
-            />
+            <span className="search-input">
+              <Icon name="search" size={14} className="search-input-icon" />
+              <input
+                type="search"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="按名称、地址或用户名筛选"
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </span>
           </label>
+
           {filteredHosts.length === 0 ? (
             <section className="panel empty-panel">
               <h2>没有匹配的主机</h2>
@@ -292,8 +318,11 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
               ))}
             </ul>
           )}
+
           <aside className="security-callout">
-            <span className="security-callout-icon" aria-hidden="true">✦</span>
+            <span className="security-callout-icon" aria-hidden="true">
+              <Icon name="shield" size={13} />
+            </span>
             <div>
               <strong>凭据与终端保持隔离</strong>
               <p>密码、私钥口令和终端原文只在连接工作区短暂存在，不会写入主机列表或本地存储。</p>
@@ -312,6 +341,7 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
           busy={busy}
           error={error}
           onSubmit={submitEditor}
+          onPickKeyFile={pickKeyFile}
           onCancel={() => {
             setEditor(null);
             clearError();

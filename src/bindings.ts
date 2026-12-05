@@ -14,6 +14,35 @@ export const commands = {
 	hostsCredentialsSet: (hostId: string, credential: CredentialInput, persist: boolean, options?: InvokeOptions) => __TAURI_INVOKE<CredentialStatus>("hosts_credentials_set", { hostId, credential, persist }, options),
 	hostsCredentialsStatus: (hostId: string, options?: InvokeOptions) => __TAURI_INVOKE<CredentialStatus>("hosts_credentials_status", { hostId }, options),
 	hostsCredentialsClear: (hostId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("hosts_credentials_clear", { hostId }, options),
+	/**
+	 *  Opens the native file picker and returns **only the path** of the private
+	 *  key file the user selected.
+	 * 
+	 *  `keyPath` is metadata (contract §5.1): this command never opens, reads,
+	 *  stats, hashes or validates the file. The picker itself only returns paths of
+	 *  files the user chose, and nothing about the key bytes ever reaches the
+	 *  webview or this process. `None` means the user cancelled, which is not an
+	 *  error — the caller keeps whatever path it already had.
+	 */
+	hostsPickKeyFile: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("hosts_pick_key_file", undefined, options),
+	/**
+	 *  Opens the native file picker for an upload.
+	 * 
+	 *  Returns an opaque, single-use token plus display metadata. The absolute path
+	 *  stays in [`crate::ssh::sftp::LocalFiles`]: the webview never receives it, so a
+	 *  compromised webview cannot ask `upload_start` to read a different file.
+	 */
+	transferPickLocalFile: (options?: InvokeOptions) => __TAURI_INVOKE<LocalFileSelection | null>("transfer_pick_local_file", undefined, options),
+	/**
+	 *  Uploads one picked file to the session's host over SFTP.
+	 * 
+	 *  Contract §6.7: the argument list deliberately has no local path, only the
+	 *  token. This command returns as soon as the transfer is accepted; progress and
+	 *  the terminal outcome arrive on `progress`.
+	 */
+	uploadStart: (sessionId: string, localToken: string, remotePath: string, overwrite: boolean, progress: Channel<UploadEvent>, options?: InvokeOptions) => __TAURI_INVOKE<UploadInfo>("upload_start", { sessionId, localToken, remotePath, overwrite, progress }, options),
+	/**  Cancels one upload. Idempotent: unknown or already finished ids succeed. */
+	uploadCancel: (transferId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("upload_cancel", { transferId }, options),
 	sessionsList: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary[]>("sessions_list", undefined, options),
 	sessionConnect: (hostId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionConnectResult>("session_connect", { hostId }, options),
 	sessionResolveHostKey: (challengeId: string, decision: HostKeyDecision, options?: InvokeOptions) => __TAURI_INVOKE<SessionConnectResult>("session_resolve_host_key", { challengeId, decision }, options),
@@ -33,7 +62,7 @@ export const commands = {
 	terminalAck: (sessionId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_ack", { sessionId, bytes }, options),
 	terminalDetach: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_detach", { sessionId }, options),
 	aiConversationGet: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConversationView>("ai_conversation_get", { sessionId }, options),
-	aiSendMessage: (sessionId: string, text: string, onEvent: Channel<AiEvent>, options?: InvokeOptions) => __TAURI_INVOKE<AiRunHandle>("ai_send_message", { sessionId, text, onEvent }, options),
+	aiSendMessage: (sessionId: string, text: string, onEvent: Channel<AiEvent>, model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AiRunHandle>("ai_send_message", { sessionId, text, onEvent, model }, options),
 	aiCancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_cancel_run", { runId }, options),
 	/**
 	 *  Applies a human decision to a stored proposal.
@@ -54,11 +83,21 @@ export const commands = {
 	 *  Model connectivity self-test (`contract.md` §6.6).
 	 * 
 	 *  Uses the **saved** configuration so a test can never run against form values
-	 *  the user has not committed. One minimal request goes through the same provider
+	 *  the user has not committed. The optional `model` (v1.5) overrides only the
+	 *  model name for this one probe — useful to check a candidate before saving —
+	 *  and is never persisted. One minimal request goes through the same provider
 	 *  client as a real run; nothing is persisted, no conversation or audit row is
 	 *  created, and the preview is redacted and capped in `ai::provider::probe`.
 	 */
-	settingsTestLlm: (options?: InvokeOptions) => __TAURI_INVOKE<LlmTestResult>("settings_test_llm", undefined, options),
+	settingsTestLlm: (model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LlmTestResult>("settings_test_llm", { model }, options),
+	/**
+	 *  Lists the models the saved provider advertises (`contract.md` §6.6, v1.5).
+	 * 
+	 *  Read-only discovery: no conversation, no tools, no settings write, no audit
+	 *  row. A failure is reported as `source: "unavailable"` with an empty list so
+	 *  the UI falls back to free-text entry; it must never claim "no models exist".
+	 */
+	settingsListModels: (options?: InvokeOptions) => __TAURI_INVOKE<LlmModelCatalog>("settings_list_models", undefined, options),
 };
 
 /** Events */
@@ -163,9 +202,16 @@ export type AuditEntry = {
 
 export type AuditKeyStatus = "available" | "unavailable";
 
-export type AuditKind = "proposal" | "approval" | "execution" | "toolCall" | "connection" | "policy";
+export type AuditKind = "proposal" | "approval" | "execution" | "toolCall" | "connection" | "policy" | 
+/**
+ *  Human-initiated file transfer (contract v1.7 §10.1). Never produced by an
+ *  AI proposal, so it has no approval row next to it.
+ */
+"fileTransfer";
 
-export type AuditOutcome = "proposed" | "approved" | "denied" | "expired" | "started" | "executed" | "failed" | "blocked" | "cancelled" | "connected" | "disconnected" | "evaluated";
+export type AuditOutcome = "proposed" | "approved" | "denied" | "expired" | "started" | "executed" | "failed" | "blocked" | "cancelled" | "connected" | "disconnected" | "evaluated" | 
+/**  File transfer completed (contract v1.7 §10.1). */
+"transferred";
 
 export type AuditPage = {
 	entries: AuditEntry[],
@@ -181,6 +227,7 @@ export type AuditQuery = {
 	hostId?: string | null,
 	sessionId?: string | null,
 	kind?: AuditKind | null,
+	outcome?: AuditOutcome | null,
 	from?: string | null,
 	to?: string | null,
 	/**  Opaque backend cursor. The frontend must not parse or build it. */
@@ -281,7 +328,7 @@ export type DetailValue = boolean | number | null | string | null;
 export type EffectiveScope = "once" | "conversation" | "none";
 
 /**  Closed set of IPC error codes. Mirrors `contract.md` §4. */
-export type ErrorCode = "invalidArgument" | "notFound" | "conflict" | "internal" | "unavailable" | "timeout" | "cancelled" | "challengeExpired" | "challengeNotFound" | "credentialRequired" | "credentialInvalid" | "credentialStoreUnavailable" | "authFailed" | "hostUnreachable" | "hostKeyChanged" | "notConnected" | "sessionBusy" | "reconnectFailed" | "terminalAlreadyAttached" | "terminalNotAttached" | "ptyUnavailable" | "hostInUse" | "approvalRequired" | "approvalNotFound" | "approvalExpired" | "approvalAlreadyDecided" | "decisionNotAllowed" | "scopeNotAllowed" | "policyDenied" | "commandChanged" | "runNotFound" | "runBusy" | "runCancelled" | "providerNotConfigured" | "providerAuthFailed" | "providerRateLimited" | "providerUnavailable" | "modelRefused" | "contextTooLarge" | "auditUnavailable" | "auditKeyUnavailable" | "invalidProvider";
+export type ErrorCode = "invalidArgument" | "notFound" | "conflict" | "internal" | "unavailable" | "timeout" | "cancelled" | "challengeExpired" | "challengeNotFound" | "credentialRequired" | "credentialInvalid" | "credentialStoreUnavailable" | "authFailed" | "hostUnreachable" | "hostKeyChanged" | "notConnected" | "sessionBusy" | "reconnectFailed" | "terminalAlreadyAttached" | "terminalNotAttached" | "ptyUnavailable" | "hostInUse" | "sftpUnavailable" | "remotePathDenied" | "transferBusy" | "approvalRequired" | "approvalNotFound" | "approvalExpired" | "approvalAlreadyDecided" | "decisionNotAllowed" | "scopeNotAllowed" | "policyDenied" | "commandChanged" | "runNotFound" | "runBusy" | "runCancelled" | "providerNotConfigured" | "providerAuthFailed" | "providerRateLimited" | "providerUnavailable" | "modelRefused" | "contextTooLarge" | "auditUnavailable" | "auditKeyUnavailable" | "invalidProvider";
 
 export type ExecutionOutcome = "running" | "succeeded" | "failed" | "cancelled" | "blocked";
 
@@ -354,6 +401,27 @@ export type HostSummary = {
 	updatedAt: string,
 };
 
+/**
+ *  One provider's advertised models (`contract.md` §5.5, v1.5).
+ * 
+ *  Only identifiers are carried. Names are deduplicated, sorted and truncated by
+ *  the backend so the UI can render a bounded list without trusting the provider.
+ */
+export type LlmModelCatalog = {
+	models: string[],
+	source: LlmModelSource,
+};
+
+/**  Where a model list came from (`contract.md` §5.5, v1.5). */
+export type LlmModelSource = 
+/**  The provider answered with its model identifiers. */
+"provider" | 
+/**
+ *  The query failed; the caller must fall back to free-text entry instead of
+ *  concluding that no models exist.
+ */
+"unavailable";
+
 export type LlmProvider = "openaiCompatible" | "ollama";
 
 export type LlmSettings = {
@@ -382,6 +450,19 @@ export type LlmSettingsInput = {
 export type LlmTestResult = {
 	latencyMs: number,
 	replyPreview: string,
+};
+
+/**
+ *  What the native file picker returns.
+ * 
+ *  `file_name` is the **base name only**, used for display. The absolute path
+ *  stays in the backend's token table and has no IPC representation.
+ */
+export type LocalFileSelection = {
+	/**  Opaque single-use handle. The frontend must not parse or reuse it. */
+	localToken: string,
+	fileName: string,
+	sizeBytes: number,
 };
 
 export type NativeConfirmation = "confirmed" | "denied" | "notRequired";
@@ -499,6 +580,29 @@ export type ToolCallView = {
 	durationMs: number | null,
 	at: string,
 };
+
+/**
+ *  Streamed over the `upload_start` channel.
+ * 
+ *  `seq` starts at 1 and is contiguous per `transfer_id`. Exactly one
+ *  `finished` is sent, and nothing follows it. No variant carries file bytes:
+ *  data flows from disk to the SFTP channel inside Rust.
+ */
+export type UploadEvent = { type: "started"; transferId: string; seq: number; at: string; remotePath: string; sizeBytes: number } | { type: "progress"; transferId: string; seq: number; at: string; transferredBytes: number } | { type: "finished"; transferId: string; seq: number; at: string; outcome: UploadOutcome; transferredBytes: number; error: CommandError | null };
+
+/**  Returned by `upload_start` before any bytes are sent. */
+export type UploadInfo = {
+	transferId: string,
+	sessionId: string,
+	/**  Normalised remote path, shown to the user. Never a local path. */
+	remotePath: string,
+	fileName: string,
+	sizeBytes: number,
+	startedAt: string,
+};
+
+/**  Terminal state of one upload. Exactly one `finished` event carries it. */
+export type UploadOutcome = "completed" | "cancelled" | "failed";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

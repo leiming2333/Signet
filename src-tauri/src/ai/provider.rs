@@ -140,6 +140,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// Error bodies larger than this are not worth reading to classify a failure.
 const MAX_ERROR_BODY: usize = 8 * 1024;
+/// Discovery is not a user-facing stream: it must answer quickly or be reported.
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Streams one completion, calling `sink` for every text delta.
 ///
@@ -363,6 +365,100 @@ fn preview(text: &str) -> String {
         end -= 1;
     }
     format!("{}{ELLIPSIS}", &text[..end])
+}
+
+/// Bound on the body read for one model-list response.
+const MAX_MODEL_LIST_BODY: usize = 256 * 1024;
+
+/// Asks the provider which models it advertises (`contract.md` §6.6, v1.5).
+///
+/// This is a read-only discovery call: it sends no conversation, offers no tools
+/// and writes nothing. `Ok(None)` means the endpoint answered but the shape was
+/// not understood, which the caller reports as `unavailable` rather than as an
+/// empty catalogue. Only model identifiers leave this function.
+pub async fn list_models(
+    provider: LlmProvider,
+    base_url: &str,
+    api_key: Option<Zeroizing<String>>,
+) -> Result<Option<Vec<String>>, ProviderError> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(MODEL_LIST_TIMEOUT)
+        // Same rule as streaming: a redirect could hand the bearer token to
+        // another host.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| ProviderError::Unavailable)?;
+
+    let is_openai = provider == LlmProvider::OpenaiCompatible;
+    let url = if is_openai {
+        join(base_url, "models")
+    } else {
+        join(base_url, "api/tags")
+    };
+
+    let mut builder = client.get(url);
+    if is_openai {
+        let key = api_key.as_ref().ok_or(ProviderError::Auth)?;
+        builder = builder.bearer_auth(key.as_str());
+    }
+
+    let response = builder
+        .send()
+        .await
+        .map_err(|_| ProviderError::Unavailable)?;
+    let status = response.status();
+    if !status.is_success() {
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map(|seconds| seconds.saturating_mul(1000));
+        let body = read_limited(response).await;
+        return Err(classify_failure(status.as_u16(), retry_after, &body));
+    }
+
+    let body = read_body_capped(response, MAX_MODEL_LIST_BODY).await;
+    Ok(parse_model_list(is_openai, &body))
+}
+
+/// Reads a bounded body, giving up (and returning what arrived) past `limit`.
+async fn read_body_capped(response: reqwest::Response, limit: usize) -> Vec<u8> {
+    let mut collected: Vec<u8> = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(Ok(chunk)) = chunks.next().await {
+        let room = limit.saturating_sub(collected.len());
+        if room == 0 {
+            break;
+        }
+        collected.extend_from_slice(&chunk[..chunk.len().min(room)]);
+    }
+    collected
+}
+
+/// Extracts model identifiers from a discovery response.
+///
+/// Shapes: OpenAI compatible `{"data":[{"id":"..."}]}`, Ollama
+/// `{"models":[{"name":"..."}]}`. Anything else yields `None` so the caller can
+/// say "unavailable" instead of claiming the provider lists no models.
+fn parse_model_list(is_openai: bool, body: &[u8]) -> Option<Vec<String>> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let array = value
+        .get(if is_openai { "data" } else { "models" })?
+        .as_array()?;
+    let key = if is_openai { "id" } else { "name" };
+    let names: Vec<String> = array
+        .iter()
+        .filter_map(|entry| entry.get(key).and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    // An empty array is a real answer ("nothing pulled yet"); a payload without
+    // the expected field on any entry is not.
+    if names.is_empty() && !array.is_empty() {
+        return None;
+    }
+    Some(names)
 }
 
 fn message_value(turn: &ChatTurn, is_openai: bool) -> Value {
@@ -955,6 +1051,80 @@ mod tests {
             LlmProvider::OpenaiCompatible,
             &base,
             "test-model",
+            Some(Zeroizing::new("test-key".to_string())),
+        )
+        .await;
+        server.await.expect("server");
+        assert_eq!(outcome.err(), Some(ProviderError::Auth));
+    }
+
+    // --- v1.5: model discovery ----------------------------------------------
+
+    #[tokio::test]
+    async fn openai_model_ids_are_read_from_data() {
+        let body = r#"{"data":[{"id":"gpt-4o-mini","object":"model"},{"id":"gpt-4o"}]}"#;
+        let (base, server) = serve(http_ok("application/json", body)).await;
+        let models = list_models(
+            LlmProvider::OpenaiCompatible,
+            &base,
+            Some(Zeroizing::new("test-key".to_string())),
+        )
+        .await
+        .expect("list")
+        .expect("shape");
+        server.await.expect("server");
+        assert_eq!(
+            models,
+            vec!["gpt-4o-mini".to_string(), "gpt-4o".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn ollama_model_names_are_read_from_models() {
+        let body = r#"{"models":[{"name":"qwen2.5-coder:7b"}]}"#;
+        let (base, server) = serve(http_ok("application/json", body)).await;
+        let models = list_models(LlmProvider::Ollama, &base, None)
+            .await
+            .expect("list")
+            .expect("shape");
+        server.await.expect("server");
+        assert_eq!(models, vec!["qwen2.5-coder:7b".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn an_empty_list_is_a_real_answer_but_a_bad_shape_is_not() {
+        let (base, server) = serve(http_ok("application/json", r#"{"models":[]}"#)).await;
+        let models = list_models(LlmProvider::Ollama, &base, None)
+            .await
+            .expect("list");
+        server.await.expect("server");
+        assert_eq!(models.as_deref(), Some(&[][..]));
+
+        // Entries present but no usable identifier: not an empty catalogue.
+        let (base, server) = serve(http_ok("application/json", r#"{"models":[{"x":1}]}"#)).await;
+        let models = list_models(LlmProvider::Ollama, &base, None)
+            .await
+            .expect("list");
+        server.await.expect("server");
+        assert_eq!(models, None);
+    }
+
+    #[tokio::test]
+    async fn model_discovery_maps_auth_failure_without_a_key() {
+        // The OpenAI-compatible branch refuses to call at all without a key. The
+        // request never reaches a socket, so no server is started here: awaiting a
+        // canned listener would block forever, which is exactly what a past
+        // version of this test did.
+        let outcome = list_models(LlmProvider::OpenaiCompatible, "http://127.0.0.1:1", None).await;
+        assert_eq!(outcome.err(), Some(ProviderError::Auth));
+    }
+
+    #[tokio::test]
+    async fn model_discovery_classifies_http_errors() {
+        let (base, server) = serve(http_status("401 Unauthorized", None, "{}")).await;
+        let outcome = list_models(
+            LlmProvider::OpenaiCompatible,
+            &base,
             Some(Zeroizing::new("test-key".to_string())),
         )
         .await;

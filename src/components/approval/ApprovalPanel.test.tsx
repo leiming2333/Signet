@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { connected, mockRuntime, proposal } from "../../test/runtime-helpers";
 import type { MockRuntime } from "../../lib/runtime/mock";
 import ApprovalPanel from "./ApprovalPanel";
-import MockConfirmationHost from "./MockConfirmationHost";
+import MockConfirmationHost from "../runtime/MockConfirmationHost";
 
 describe("ApprovalPanel integration with the mock backend", () => {
   let runtime: MockRuntime;

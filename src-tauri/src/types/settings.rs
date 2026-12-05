@@ -57,3 +57,25 @@ pub struct LlmTestResult {
     pub latency_ms: u64,
     pub reply_preview: String,
 }
+
+/// Where a model list came from (`contract.md` §5.5, v1.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum LlmModelSource {
+    /// The provider answered with its model identifiers.
+    Provider,
+    /// The query failed; the caller must fall back to free-text entry instead of
+    /// concluding that no models exist.
+    Unavailable,
+}
+
+/// One provider's advertised models (`contract.md` §5.5, v1.5).
+///
+/// Only identifiers are carried. Names are deduplicated, sorted and truncated by
+/// the backend so the UI can render a bounded list without trusting the provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmModelCatalog {
+    pub models: Vec<String>,
+    pub source: LlmModelSource,
+}

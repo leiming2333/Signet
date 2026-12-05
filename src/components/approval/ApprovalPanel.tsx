@@ -8,7 +8,7 @@ import type {
 } from "../../bindings";
 import { toErrorView, type ErrorView } from "../../lib/errors";
 import type { BackendClient } from "../../lib/runtime/types";
-import ApprovalCard from "../../components/approval/ApprovalCard";
+import ApprovalCard from "./ApprovalCard";
 
 type Props = {
   client: BackendClient;

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useStore } from "zustand";
 
-import MockConfirmationDialog from "../../components/runtime/MockConfirmationDialog";
+import MockConfirmationDialog from "./MockConfirmationDialog";
 import type { MockConfirmation } from "../../lib/runtime/mock/confirmation";
 
 /** Container for the local mock confirmation; production never mounts this. */

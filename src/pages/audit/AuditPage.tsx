@@ -1,44 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuditEntry, AuditKind, AuditQuery, AuditVerification } from "../../bindings";
+import type { AuditEntry, AuditKind, AuditOutcome, AuditQuery, AuditVerification, HostSummary } from "../../bindings";
+import { ACTOR_LABEL, DECISION_LABEL, KIND_LABEL, OUTCOME_LABEL } from "../../lib/audit-copy";
 import { toErrorView, type ErrorView } from "../../lib/errors";
 import { useRuntimeStore } from "../../stores/runtime";
-
-const KIND_LABEL: Record<AuditKind, string> = {
-  proposal: "提议",
-  approval: "审批",
-  execution: "执行",
-  toolCall: "工具",
-  connection: "连接",
-  policy: "策略",
-};
-
-const OUTCOME_LABEL: Record<AuditEntry["outcome"], string> = {
-  proposed: "已提议",
-  approved: "已批准",
-  denied: "已拒绝",
-  expired: "已过期",
-  started: "开始执行",
-  executed: "已执行",
-  failed: "失败",
-  blocked: "已阻断",
-  cancelled: "已取消",
-  connected: "已连接",
-  disconnected: "已断开",
-  evaluated: "已评估",
-};
-
-const ACTOR_LABEL: Record<AuditEntry["actor"], string> = {
-  human: "人工",
-  agent: "AI",
-  system: "系统",
-};
-
-const DECISION_LABEL: Record<NonNullable<AuditEntry["decision"]>, string> = {
-  allowOnce: "仅本次",
-  allowConversationScope: "本对话同类",
-  deny: "拒绝",
-};
 
 const PAGE_SIZE = 50;
 
@@ -61,53 +26,94 @@ export default function AuditPage() {
   const [entries, setEntries] = useState<AuditEntry[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [kind, setKind] = useState<AuditKind | "">("");
+  const [outcome, setOutcome] = useState<AuditOutcome | "">("");
+  const [hostId, setHostId] = useState("");
+  const [hosts, setHosts] = useState<HostSummary[]>([]);
+  const [sessionDraft, setSessionDraft] = useState("");
+  const [sessionId, setSessionId] = useState("");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
   const [loading, setLoading] = useState<"initial" | "more" | null>("initial");
   const [error, setError] = useState<ErrorView | null>(null);
   const [verification, setVerification] = useState<AuditVerification | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [selected, setSelected] = useState<AuditEntry | null>(null);
+  const requestToken = useRef(0);
 
   const client = runtime?.client ?? null;
+
+  // Host labels are display metadata only; the audit query still uses ids.
+  useEffect(() => {
+    if (!client) return;
+    let active = true;
+    void client.commands.hostsList()
+      .then((list) => {
+        if (active) setHosts(list);
+      })
+      .catch(() => {
+        // The host filter degrades to "all" if the list is unavailable.
+      });
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  // Typing a session id should not fire one query per keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSessionId(sessionDraft.trim()), 300);
+    return () => window.clearTimeout(timer);
+  }, [sessionDraft]);
 
   const queryFor = useCallback(
     (cursor: string | null): AuditQuery => {
       const query: AuditQuery = { limit: PAGE_SIZE };
       if (kind) query.kind = kind;
+      if (outcome) query.outcome = outcome;
+      if (hostId) query.hostId = hostId;
+      if (sessionId) query.sessionId = sessionId;
+      if (from) query.from = new Date(from).toISOString();
+      if (to) query.to = new Date(to).toISOString();
       if (cursor) query.cursor = cursor;
       return query;
     },
-    [kind],
+    [kind, outcome, hostId, sessionId, from, to],
   );
 
   const loadFirst = useCallback(async () => {
     if (!client) return;
+    const token = ++requestToken.current;
     setLoading("initial");
     setError(null);
     try {
       const page = await client.commands.auditList(queryFor(null));
+      if (token !== requestToken.current) return;
       setEntries(page.entries);
       setNextCursor(page.nextCursor);
     } catch (reason) {
+      if (token !== requestToken.current) return;
       setError(toErrorView(reason));
       setEntries([]);
       setNextCursor(null);
     } finally {
-      setLoading(null);
+      if (token === requestToken.current) setLoading(null);
     }
   }, [client, queryFor]);
 
   const loadMore = useCallback(async () => {
     if (!client || !nextCursor) return;
+    const token = ++requestToken.current;
     setLoading("more");
     setError(null);
     try {
       const page = await client.commands.auditList(queryFor(nextCursor));
+      if (token !== requestToken.current) return;
       setEntries((current) => [...current, ...page.entries]);
       setNextCursor(page.nextCursor);
     } catch (reason) {
+      if (token !== requestToken.current) return;
       setError(toErrorView(reason));
     } finally {
-      setLoading(null);
+      if (token === requestToken.current) setLoading(null);
     }
   }, [client, nextCursor, queryFor]);
 
@@ -154,6 +160,18 @@ export default function AuditPage() {
       stop?.();
     };
   }, [client, loadFirst]);
+
+  const resetFilters = () => {
+    setKind("");
+    setOutcome("");
+    setHostId("");
+    setSessionDraft("");
+    setSessionId("");
+    setFrom("");
+    setTo("");
+  };
+
+  const filtersActive = Boolean(kind || outcome || hostId || sessionDraft.trim() || from || to);
 
   if (runtimeStatus === "error" && runtimeError) {
     return (
@@ -223,9 +241,9 @@ export default function AuditPage() {
         <label className="audit-filter">
           <span>类型</span>
           <select
+            aria-label="按类型筛选"
             value={kind}
             onChange={(event) => setKind(event.target.value as AuditKind | "")}
-            disabled={loading !== null}
           >
             <option value="">全部</option>
             {(Object.keys(KIND_LABEL) as AuditKind[]).map((value) => (
@@ -235,6 +253,77 @@ export default function AuditPage() {
             ))}
           </select>
         </label>
+        <label className="audit-filter">
+          <span>决策</span>
+          <select
+            aria-label="按决策筛选"
+            value={outcome}
+            onChange={(event) => setOutcome(event.target.value as AuditOutcome | "")}
+          >
+            <option value="">全部</option>
+            {(Object.keys(OUTCOME_LABEL) as AuditOutcome[]).map((value) => (
+              <option key={value} value={value}>
+                {OUTCOME_LABEL[value]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="audit-filter">
+          <span>主机</span>
+          <select
+            aria-label="按主机筛选"
+            value={hostId}
+            onChange={(event) => setHostId(event.target.value)}
+            disabled={hosts.length === 0}
+          >
+            <option value="">全部</option>
+            {hosts.map((host) => (
+              <option key={host.hostId} value={host.hostId}>
+                {host.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="audit-filter">
+          <span>会话</span>
+          <input
+            type="search"
+            aria-label="按会话筛选"
+            value={sessionDraft}
+            onChange={(event) => setSessionDraft(event.target.value)}
+            placeholder="会话 ID"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </label>
+        <label className="audit-filter">
+          <span>从</span>
+          <input
+            type="datetime-local"
+            aria-label="起始时间"
+            value={from}
+            onChange={(event) => setFrom(event.target.value)}
+          />
+        </label>
+        <label className="audit-filter">
+          <span>到</span>
+          <input
+            type="datetime-local"
+            aria-label="结束时间"
+            value={to}
+            onChange={(event) => setTo(event.target.value)}
+          />
+        </label>
+        {(kind || outcome || hostId || sessionDraft || from || to) && (
+          <button
+            type="button"
+            className="ghost-button small"
+            disabled={loading !== null}
+            onClick={resetFilters}
+          >
+            重置筛选
+          </button>
+        )}
         <button
           type="button"
           className="ghost-button small"
@@ -246,136 +335,147 @@ export default function AuditPage() {
         <span className="audit-count">{loading === "initial" ? "读取中…" : `${entries.length} 条`}</span>
       </div>
 
-      {/*
-        A failed read must not fall through to the empty state: "no records" and
-        "the store is unavailable" are different claims.
-      */}
-      {error ? null : loading === "initial" && entries.length === 0 ? (
-        <section className="panel loading-panel" aria-busy="true" aria-live="polite">
-          <span className="panel-spinner" aria-hidden="true" />
-          <div>
-            <h2>加载中</h2>
-            <p>正在读取审计记录。</p>
-          </div>
-        </section>
-      ) : entries.length === 0 ? (
-        <section className="panel audit-empty">
-          <h2>暂无审计记录</h2>
-          <p>
-            建立一次 SSH 会话会写入 `connection` 记录；AI 提议、审批和执行也会分别写入只读记录。
-            空列表只表示后端没有返回记录，不代表审计已验证。
-          </p>
-        </section>
-      ) : (
-        <ul className="audit-list">
-          {entries.map((entry) => (
-            <li key={entry.entryId}>
-              <button
-                type="button"
-                className="audit-row"
-                aria-current={selected?.entryId === entry.entryId ? "true" : undefined}
-                onClick={() => setSelected(entry)}
-              >
-                <span className="audit-seq">#{entry.seq}</span>
-                <span className="audit-row-main">
-                  <span className="audit-row-title">
-                    {KIND_LABEL[entry.kind]} · {OUTCOME_LABEL[entry.outcome]}
-                  </span>
-                  <span className="audit-meta">
-                    {new Date(entry.at).toLocaleString()} · {ACTOR_LABEL[entry.actor]}
-                    {entry.hostId && ` · 主机 ${entry.hostId.slice(0, 8)}…`}
-                  </span>
-                  {entry.command && <span className="audit-command-preview">{entry.command}</span>}
-                </span>
-                <span className="audit-hash">{entry.hash.slice(0, 12)}…</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {nextCursor && (
-        <div className="audit-more">
-          <button
-            type="button"
-            className="ghost-button small"
-            disabled={loading !== null}
-            onClick={() => void loadMore()}
-          >
-            {loading === "more" ? "加载中…" : "加载更多"}
-          </button>
-        </div>
-      )}
-
-      {selected && (
-        <aside className="panel audit-detail" aria-label="审计记录详情">
-          <header>
+      <div className={`audit-split${selected ? " audit-split-with-detail" : ""}`}>
+        {/*
+          A failed read must not fall through to the empty state: "no records" and
+          "the store is unavailable" are different claims.
+        */}
+        {error ? null : loading === "initial" && entries.length === 0 ? (
+          <section className="panel loading-panel" aria-busy="true" aria-live="polite">
+            <span className="panel-spinner" aria-hidden="true" />
             <div>
-              <p className="panel-eyebrow">审计记录 #{selected.seq}</p>
-              <h2>
-                {KIND_LABEL[selected.kind]} · {OUTCOME_LABEL[selected.outcome]}
-              </h2>
+              <h2>加载中</h2>
+              <p>正在读取审计记录。</p>
             </div>
-            <button type="button" className="ghost-button small" onClick={() => setSelected(null)}>
-              关闭
-            </button>
-          </header>
-
-          <dl className="audit-facts">
-            <div>
-              <dt>时间</dt>
-              <dd className="mono">{selected.at}</dd>
-            </div>
-            <div>
-              <dt>操作者</dt>
-              <dd>{ACTOR_LABEL[selected.actor]}</dd>
-            </div>
-            <div>
-              <dt>主机</dt>
-              <dd className="mono">{selected.hostId ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>会话</dt>
-              <dd className="mono">{selected.sessionId ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>提议</dt>
-              <dd className="mono">{selected.proposalId ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>风险</dt>
-              <dd>{selected.riskLevel ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>决策</dt>
-              <dd>{selected.decision ? DECISION_LABEL[selected.decision] : "—"}</dd>
-            </div>
-            <div>
-              <dt>确认方式</dt>
-              <dd>{selected.confirmedBy ?? "—"}</dd>
-            </div>
-          </dl>
-
-          <section className="audit-command">
-            <h3>脱敏命令</h3>
-            {selected.command ? (
-              <pre>{selected.command}</pre>
+          </section>
+        ) : entries.length === 0 ? (
+          <section className="panel audit-empty">
+            <h2>{filtersActive ? "没有匹配的审计记录" : "暂无审计记录"}</h2>
+            {filtersActive ? (
+              <>
+                <p>当前筛选条件下没有记录。审计记录仍保存在后端；清空筛选即可重新查看。</p>
+                <button type="button" className="ghost-button small" onClick={resetFilters}>
+                  清空筛选
+                </button>
+              </>
             ) : (
-              <p>该记录没有命令内容。</p>
-            )}
-            {selected.commandHash && (
-              <p className="audit-mono-line">命令哈希 {selected.commandHash}</p>
+              <p>
+                建立一次 SSH 会话会写入 `connection` 记录；AI 提议、审批和执行也会分别写入只读记录。
+                空列表只表示后端没有返回记录，不代表审计已验证。
+              </p>
             )}
           </section>
+        ) : (
+          <ul className="audit-list">
+            {entries.map((entry) => (
+              <li key={entry.entryId}>
+                <button
+                  type="button"
+                  className="audit-row"
+                  aria-current={selected?.entryId === entry.entryId ? "true" : undefined}
+                  onClick={() => setSelected(entry)}
+                >
+                  <span className="audit-seq">#{entry.seq}</span>
+                  <span className="audit-row-main">
+                    <span className="audit-row-title">
+                      {KIND_LABEL[entry.kind]} · {OUTCOME_LABEL[entry.outcome]}
+                    </span>
+                    <span className="audit-meta">
+                      {new Date(entry.at).toLocaleString()} · {ACTOR_LABEL[entry.actor]}
+                      {entry.hostId && ` · 主机 ${entry.hostId.slice(0, 8)}…`}
+                    </span>
+                    {entry.command && <span className="audit-command-preview">{entry.command}</span>}
+                  </span>
+                  <span className="audit-hash">{entry.hash.slice(0, 12)}…</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
 
-          <section className="audit-chain">
-            <h3>哈希链</h3>
-            <p className="audit-mono-line">版本 {selected.hashVersion}</p>
-            <p className="audit-mono-line">上一条 {selected.prevHash}</p>
-            <p className="audit-mono-line">本条 {selected.hash}</p>
-          </section>
-        </aside>
-      )}
+        {nextCursor && (
+          <div className="audit-more">
+            <button
+              type="button"
+              className="ghost-button small"
+              disabled={loading !== null}
+              onClick={() => void loadMore()}
+            >
+              {loading === "more" ? "加载中…" : "加载更多"}
+            </button>
+          </div>
+        )}
+
+        {selected && (
+          <aside className="panel audit-detail" aria-label="审计记录详情">
+            <header>
+              <div>
+                <p className="panel-eyebrow">审计记录 #{selected.seq}</p>
+                <h2>
+                  {KIND_LABEL[selected.kind]} · {OUTCOME_LABEL[selected.outcome]}
+                </h2>
+              </div>
+              <button type="button" className="quiet-button small" onClick={() => setSelected(null)}>
+                关闭
+              </button>
+            </header>
+
+            <dl className="audit-facts">
+              <div>
+                <dt>时间</dt>
+                <dd className="mono">{selected.at}</dd>
+              </div>
+              <div>
+                <dt>操作者</dt>
+                <dd>{ACTOR_LABEL[selected.actor]}</dd>
+              </div>
+              <div>
+                <dt>主机</dt>
+                <dd className="mono">{selected.hostId ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>会话</dt>
+                <dd className="mono">{selected.sessionId ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>提议</dt>
+                <dd className="mono">{selected.proposalId ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>风险</dt>
+                <dd>{selected.riskLevel ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>决策</dt>
+                <dd>{selected.decision ? DECISION_LABEL[selected.decision] : "—"}</dd>
+              </div>
+              <div>
+                <dt>确认方式</dt>
+                <dd>{selected.confirmedBy ?? "—"}</dd>
+              </div>
+            </dl>
+
+            <section className="audit-command">
+              <h3>脱敏命令</h3>
+              {selected.command ? (
+                <pre>{selected.command}</pre>
+              ) : (
+                <p>该记录没有命令内容。</p>
+              )}
+              {selected.commandHash && (
+                <p className="audit-mono-line">命令哈希 {selected.commandHash}</p>
+              )}
+            </section>
+
+            <section className="audit-chain">
+              <h3>哈希链</h3>
+              <p className="audit-mono-line">版本 {selected.hashVersion}</p>
+              <p className="audit-mono-line">上一条 {selected.prevHash}</p>
+              <p className="audit-mono-line">本条 {selected.hash}</p>
+            </section>
+          </aside>
+        )}
+      </div>
     </section>
   );
 }

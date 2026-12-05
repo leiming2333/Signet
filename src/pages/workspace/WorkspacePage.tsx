@@ -2,7 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { HostSummary } from "../../bindings";
 import { toErrorView, type ErrorView } from "../../lib/errors";
+import { authLabels } from "../../lib/host-copy";
 import { createRuntime, type Runtime } from "../../lib/runtime";
+import MockConfirmationHost from "../../components/runtime/MockConfirmationHost";
 import WorkspacePanel from "./WorkspacePanel";
 
 /**
@@ -72,7 +74,6 @@ export default function WorkspacePage() {
           key={selected.hostId}
           client={runtime.client}
           host={selected}
-          confirmation={runtime.mockConfirmation}
           onExit={exit}
         />
       ) : (
@@ -108,7 +109,7 @@ export default function WorkspacePage() {
                       {item.username}@{item.host}:{item.port}
                     </span>
                     <span className="host-pick-meta">
-                      {item.authKind === "privateKey" ? "私钥" : "密码"} · 凭据
+                      {authLabels[item.authKind]} · 凭据
                       {item.credential.configured ? "已配置" : "未配置"}
                     </span>
                   </button>
@@ -118,6 +119,12 @@ export default function WorkspacePage() {
           )}
         </section>
       )}
+
+      {/*
+        Entry-level ownership: exactly one confirmation host per entry, so a
+        pending mock confirmation can never be rendered twice.
+      */}
+      {runtime?.mockConfirmation && <MockConfirmationHost confirmation={runtime.mockConfirmation} />}
     </div>
   );
 }

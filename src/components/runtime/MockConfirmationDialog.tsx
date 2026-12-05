@@ -1,15 +1,9 @@
 import { useEffect, useId, useRef, type KeyboardEvent, type SyntheticEvent } from "react";
 
-import type { ApprovalDecisionKind, RiskLevel } from "../../bindings";
+import type { ApprovalDecisionKind } from "../../bindings";
+import { decisionLabels, riskLabels } from "../approval/approval-copy";
 import { redactForDisplay } from "../../lib/redaction";
 import type { MockConfirmationRequest } from "../../lib/runtime/mock/confirmation";
-
-const labels: Record<ApprovalDecisionKind, string> = {
-  allowOnce: "仅本次",
-  allowConversationScope: "本对话同类不再询问",
-  deny: "拒绝",
-};
-const risks: Record<RiskLevel, string> = { low: "低风险", medium: "中风险", high: "高风险", critical: "严重风险" };
 
 type Props = {
   request: MockConfirmationRequest;
@@ -84,9 +78,9 @@ export default function MockConfirmationDialog({ request, onDecision, onUnavaila
       </header>
       <dl className="runtime-details">
         <div><dt>主机</dt><dd>{display(request.host.label)} · {display(request.host.username)}@{display(request.host.host)}</dd></div>
-        <div><dt>请求选择</dt><dd>{labels[request.requestedDecision]}</dd></div>
+        <div><dt>请求选择</dt><dd>{decisionLabels[request.requestedDecision]}</dd></div>
         <div><dt>目的</dt><dd>{display(proposal.purpose)}</dd></div>
-        <div><dt>风险</dt><dd className={`runtime-risk-${proposal.risk.level}`}>{risks[proposal.risk.level]} · {display(proposal.risk.summary)}</dd></div>
+        <div><dt>风险</dt><dd className={`runtime-risk-${proposal.risk.level}`}>{riskLabels[proposal.risk.level]} · {display(proposal.risk.summary)}</dd></div>
         <div><dt>能力</dt><dd>{proposal.risk.capabilities.join("、") || "未提供"}</dd></div>
         <div><dt>影响范围</dt><dd>{display(proposal.risk.impact)}</dd></div>
         <div><dt>回滚方式</dt><dd>{proposal.risk.rollback ? display(proposal.risk.rollback) : "无自动回滚"}</dd></div>
@@ -96,7 +90,7 @@ export default function MockConfirmationDialog({ request, onDecision, onUnavaila
       <footer className="runtime-actions">
         {allowed.map((decision) => (
           <button key={decision} ref={decision === "deny" ? rejectRef : undefined} type="button" className={decision === "deny" ? "ghost-button danger small" : "primary-button small"} onClick={() => decide(decision)}>
-            {labels[decision]}
+            {decisionLabels[decision]}
           </button>
         ))}
       </footer>

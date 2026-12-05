@@ -1,101 +1,62 @@
+/* ==========================================================================
+   Dev-only runtime verification entry (/runtime.html).
+
+   Shared primitives, dialogs and the approval card come from `styles.css` and
+   `workspace.css`; this file only lays out the harness page itself.
+   ========================================================================== */
+
 .runtime-harness {
-  max-width: 860px;
+  max-width: 880px;
   height: 100%;
   margin: 0 auto;
-  padding: 48px 28px;
+  padding: var(--sp-8) var(--sp-6);
   overflow: auto;
   line-height: 1.6;
 }
 
-.runtime-harness h1 { margin: 20px 0 8px; font-size: 28px; }
-.runtime-harness h2 { margin: 0 0 8px; font-size: 18px; }
-.runtime-harness > p { color: var(--muted); }
-.runtime-status { margin-top: 28px; padding: 24px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); }
-.runtime-badge { display: inline-block; padding: 4px 10px; border: 1px solid rgba(94, 234, 212, 0.3); border-radius: 6px; color: var(--accent); background: rgba(94, 234, 212, 0.05); font-family: var(--mono); font-size: 11px; }
-.runtime-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
-.runtime-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
-.runtime-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.runtime-warning { font-size: 12px; }
-
-.mock-confirmation {
-  width: min(720px, calc(100vw - 48px));
-  max-height: calc(100vh - 64px);
-  padding: 26px;
-  overflow: auto;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  box-shadow: 0 24px 80px #0008;
+.runtime-harness h1 {
+  margin: var(--sp-5) 0 var(--sp-2);
+  font-size: var(--fs-2xl);
 }
-.mock-confirmation::backdrop { background: #000b; }
-.mock-confirmation h2 { margin: 18px 0 8px; }
-.mock-confirmation header p { color: var(--muted); font-size: 13px; line-height: 1.6; }
-.runtime-details { display: grid; gap: 10px; font-size: 13px; }
-.runtime-details > div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 10px; }
-.runtime-details dt { color: var(--muted); }
-.runtime-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.runtime-command { max-height: 220px; padding: 14px; overflow: auto; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.runtime-risk-high, .runtime-risk-critical { color: var(--danger); }
-.runtime-risk-medium { color: #f4d35e; }
-.runtime-risk-low { color: var(--accent); }
 
-.runtime-approval-area { margin-top: 22px; }
-.approval-card {
-  padding: 24px;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
+.runtime-harness h2 {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-lg);
 }
-.approval-card.approval-risk-high,
-.approval-card.approval-risk-critical { border-color: rgba(255, 107, 129, 0.5); }
-.approval-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.approval-header h2 { margin: 2px 0 0; font-size: 21px; }
-.approval-eyebrow { margin: 0; color: var(--muted); font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; }
-.approval-risk-badge { flex: 0 0 auto; padding: 6px 10px; border: 1px solid var(--border); border-radius: 999px; font-size: 12px; font-weight: 600; }
-.approval-risk-badge.approval-risk-high,
-.approval-risk-badge.approval-risk-critical { color: #ffc2ca; background: rgba(255, 107, 129, 0.1); border-color: rgba(255, 107, 129, 0.35); }
-.approval-risk-badge.approval-risk-medium { color: #f8e7a1; background: rgba(244, 211, 94, 0.08); border-color: rgba(244, 211, 94, 0.3); }
-.approval-risk-badge.approval-risk-low { color: #b9f8ee; background: rgba(94, 234, 212, 0.08); border-color: rgba(94, 234, 212, 0.3); }
-.approval-heightened { margin: 16px 0 0; padding: 11px 13px; color: #ffc2ca; background: rgba(255, 107, 129, 0.06); border: 1px solid rgba(255, 107, 129, 0.25); border-radius: 8px; font-size: 12px; line-height: 1.7; }
-.approval-facts { display: grid; gap: 10px; margin: 20px 0; font-size: 13px; }
-.approval-facts > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 12px; }
-.approval-facts dt { color: var(--muted); }
-.approval-facts dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.approval-expired { color: var(--danger); }
-.approval-reasons { margin: 18px 0; padding: 14px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border); border-radius: 9px; }
-.approval-reasons h3,
-.approval-command-block h3 { margin: 0 0 8px; color: var(--muted); font-family: var(--mono); font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; }
-.approval-reasons ul { margin: 0; padding-left: 20px; color: #aeb9c8; font-size: 12px; }
-.approval-command-block { margin-top: 16px; }
-.approval-command { max-height: 220px; margin: 0; padding: 14px; overflow: auto; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 8px; font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.approval-footer { margin-top: 20px; }
-.approval-safety-note { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
-.approval-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
-.approval-actions .primary-button,
-.approval-actions .ghost-button { height: 36px; margin: 0; padding: 0 14px; }
-.approval-actions button:disabled { cursor: not-allowed; opacity: 0.45; }
-.approval-actions button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.approval-no-actions { margin: 16px 0 0; padding: 12px; color: #ffc2ca; background: rgba(255, 107, 129, 0.08); border: 1px solid rgba(255, 107, 129, 0.3); border-radius: 8px; font-size: 12px; }
-.approval-result,
-.approval-readonly-note,
-.approval-waiting-note,
-.approval-expired-note,
-.approval-offline-note { margin-top: 18px; padding: 14px; border-radius: 9px; font-size: 12px; line-height: 1.7; }
-.approval-result { background: rgba(94, 234, 212, 0.06); border: 1px solid rgba(94, 234, 212, 0.25); }
-.approval-result strong { color: var(--accent); }
-.approval-result p { margin: 6px 0 0; color: #b5c2d1; }
-.approval-readonly-note { color: #b5c2d1; background: rgba(255, 255, 255, 0.025); border: 1px solid var(--border); }
-.approval-waiting-note { color: #f8e7a1; background: rgba(244, 211, 94, 0.07); border: 1px solid rgba(244, 211, 94, 0.28); }
-.approval-expired-note,
-.approval-offline-note { color: #ffc2ca; background: rgba(255, 107, 129, 0.07); border: 1px solid rgba(255, 107, 129, 0.28); }
-.approval-error { margin-top: 18px; }
-.approval-error-code { margin: 6px 0 0; color: #ff97a8; font-family: var(--mono); font-size: 10px; }
+
+.runtime-harness > p {
+  color: var(--text-2);
+}
+
+.runtime-status {
+  display: grid;
+  gap: var(--sp-3);
+  margin-top: var(--sp-6);
+  padding: var(--sp-5);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+}
+
+.runtime-actions {
+  justify-content: flex-start;
+}
+
+.runtime-warning {
+  margin-top: var(--sp-5);
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+}
+
+.runtime-approval-area {
+  margin-top: var(--sp-5);
+}
 
 @media (max-width: 600px) {
-  .runtime-harness { padding: 28px 16px; }
-  .runtime-status, .mock-confirmation, .approval-card { padding: 18px; }
-  .runtime-details > div,
-  .approval-facts > div { grid-template-columns: 1fr; gap: 2px; }
+  .runtime-harness {
+    padding: var(--sp-5) var(--sp-4);
+  }
+  .runtime-status {
+    padding: var(--sp-4);
+  }
 }

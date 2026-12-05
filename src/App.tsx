@@ -5,8 +5,10 @@ import PlaceholderPage from "./pages/PlaceholderPage";
 import SettingsPage from "./pages/SettingsPage";
 import AuditPage from "./pages/audit/AuditPage";
 import WorkspacePanel from "./pages/workspace/WorkspacePanel";
-import MockConfirmationHost from "./pages/runtime/MockConfirmationHost";
+import MockConfirmationHost from "./components/runtime/MockConfirmationHost";
+import Icon, { type IconName } from "./components/common/Icon";
 import type { HostSummary } from "./bindings";
+import { redactForDisplay } from "./lib/redaction";
 import { useHostsStore } from "./stores/hosts";
 import { useRuntimeStore } from "./stores/runtime";
 import "./app.css";
@@ -14,11 +16,11 @@ import "./workspace.css";
 
 type View = "hosts" | "workspace" | "audit" | "settings";
 
-const navigation: Array<{ id: View; label: string; hint: string; icon: string }> = [
-  { id: "hosts", label: "主机", hint: "连接资产", icon: "⌂" },
-  { id: "workspace", label: "工作区", hint: "终端 + AI", icon: "⌁" },
-  { id: "audit", label: "审计", hint: "只读链", icon: "≋" },
-  { id: "settings", label: "设置", hint: "模型与安全", icon: "⚙" },
+const navigation: Array<{ id: View; label: string; hint: string; icon: IconName }> = [
+  { id: "hosts", label: "主机", hint: "连接资产", icon: "host" },
+  { id: "workspace", label: "工作区", hint: "终端 + AI", icon: "terminal" },
+  { id: "audit", label: "审计", hint: "只读哈希链", icon: "audit" },
+  { id: "settings", label: "设置", hint: "模型与密钥", icon: "settings" },
 ];
 
 /**
@@ -57,27 +59,41 @@ export default function App() {
   };
 
   const active = navigation.find((item) => item.id === view) ?? navigation[0];
-  const modeLabel = runtime?.mode === "mock" ? "MOCK" : runtime?.mode === "real" ? "REAL" : "RUNTIME";
-  const modeNote = runtime?.mode === "mock"
-    ? "内存模拟 · 不执行真实命令"
-    : runtime?.mode === "real"
-      ? "真实后端 · 逐项审批"
-      : status === "error"
-        ? "初始化失败 · 未降级到 mock"
-        : "正在初始化…";
+  const mode = runtime?.mode ?? "none";
+  const modeLabel = mode === "mock" ? "MOCK" : mode === "real" ? "REAL" : "RUNTIME";
+  const modeNote =
+    mode === "mock"
+      ? "内存模拟 · 不执行真实命令"
+      : mode === "real"
+        ? "真实后端 · 逐项审批"
+        : status === "error"
+          ? "初始化失败 · 未降级到 mock"
+          : "正在初始化…";
 
   const workspaceReady = view === "workspace" && runtime !== null && activeHost !== null;
+
+  const go = (id: View) => {
+    // The workspace is meaningless without a host: fall back to the host list
+    // instead of rendering a session that does not exist.
+    if (id === "workspace" && activeHost === null) {
+      setView("hosts");
+      return;
+    }
+    setView(id);
+  };
 
   return (
     <div className="app-frame">
       <aside className="nav-rail">
-        <header className="brand nav-brand">
-          <div className="brand-mark">&gt;_</div>
-          <div>
-            <div className="brand-name">SSHAI</div>
-            <div className="brand-sub">SSH + AI workspace</div>
+        <div className="brand nav-brand">
+          <div className="brand-mark" aria-hidden="true">
+            &gt;_
           </div>
-        </header>
+          <div className="brand-copy">
+            <div className="brand-name">SSHAI</div>
+            <div className="brand-sub">SSH + AI 工作区</div>
+          </div>
+        </div>
 
         <nav className="nav-list" aria-label="主导航">
           {navigation.map((item) => {
@@ -88,19 +104,14 @@ export default function App() {
                 type="button"
                 className="nav-item"
                 aria-current={view === item.id ? "page" : undefined}
-                onClick={() => {
-                  if (item.id === "workspace" && activeHost === null) {
-                    setView("hosts");
-                    return;
-                  }
-                  setView(item.id);
-                }}
+                onClick={() => go(item.id)}
               >
-                <span className="nav-item-label">
-                  <span className="nav-item-icon" aria-hidden="true">{item.icon}</span>
-                  <span>{item.label}</span>
+                <Icon name={item.icon} className="nav-item-icon" size={17} />
+                <span className="nav-item-text">
+                  <span className="nav-item-label">{item.label}</span>
+                  <span className="nav-item-hint">{needsHost ? "先选择主机" : item.hint}</span>
                 </span>
-                <span className="nav-item-hint">{needsHost ? "选择主机" : item.hint}</span>
+                {item.id === "workspace" && activeHost && <span className="nav-item-live" aria-hidden="true" />}
               </button>
             );
           })}
@@ -108,10 +119,22 @@ export default function App() {
 
         <div className="nav-spacer" />
 
+        {activeHost && (
+          <section className="nav-session" aria-label="当前会话">
+            <span className="nav-session-kicker">当前会话</span>
+            <strong className="nav-session-label">{redactForDisplay(activeHost.label)}</strong>
+            <span className="nav-session-addr">
+              {redactForDisplay(activeHost.username)}@{redactForDisplay(activeHost.host)}:{activeHost.port}
+            </span>
+          </section>
+        )}
+
         <section className="nav-runtime" aria-label="运行时状态">
-          <span className={`mode-badge mode-${runtime?.mode ?? "none"}`}>{modeLabel}</span>
+          <div className="nav-runtime-head">
+            <span className={`mode-badge mode-${mode}`}>{modeLabel}</span>
+            <span className="nav-runtime-tag">后端</span>
+          </div>
           <p>{modeNote}</p>
-          {activeHost && <p className="nav-active-host">工作区：{activeHost.label}</p>}
           {status === "error" && error && <p className="nav-runtime-error">{error.title}</p>}
         </section>
 
@@ -121,27 +144,28 @@ export default function App() {
           </a>
         )}
 
-        <footer className="nav-footer">SSHAI 0.1 · 本地 SSH 工作区</footer>
+        <footer className="nav-footer">SSHAI 0.1 · 本地优先</footer>
       </aside>
 
-      <main className="workspace-frame">
-        <header className="workspace-header">
-          <div className="workspace-title-group">
-            <span className="workspace-kicker">工作台 / {active.hint}</span>
-            <span className="workspace-crumb">{active.label}</span>
+      <div className="app-main">
+        <header className="app-topbar">
+          <div className="app-topbar-title">
+            <span className="app-topbar-kicker">{active.hint}</span>
+            <span className="app-topbar-crumb">{active.label}</span>
           </div>
-          <div className="workspace-header-right">
+          <div className="app-topbar-right">
+            {status === "loading" && <span className="header-status">初始化中…</span>}
             {activeHost && (
               <span className="workspace-host-pill">
                 <span className="status-dot" aria-hidden="true" />
-                {activeHost.label}
+                {redactForDisplay(activeHost.label)}
               </span>
             )}
-            {status === "loading" && <span className="header-status">初始化中…</span>}
-            <span className={`mode-badge mode-${runtime?.mode ?? "none"}`}>{modeLabel}</span>
+            <span className={`mode-badge mode-${mode}`}>{modeLabel}</span>
           </div>
         </header>
-        <div className={`workspace-body app-content${workspaceReady ? " workspace-body-full" : ""}`}>
+
+        <div className={`app-content${workspaceReady ? " app-content-full" : ""}`}>
           {view === "hosts" ? (
             <HostsPage onOpenWorkspace={openWorkspace} />
           ) : view === "workspace" ? (
@@ -150,7 +174,6 @@ export default function App() {
                 key={activeHost.hostId}
                 client={runtime.client}
                 host={activeHost}
-                confirmation={runtime.mockConfirmation}
                 onExit={exitWorkspace}
               />
             ) : (
@@ -167,30 +190,22 @@ export default function App() {
             <AuditPage />
           )}
         </div>
-      </main>
+      </div>
 
       <nav className="mobile-nav" aria-label="移动端主导航">
-        {navigation.map((item) => {
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className="mobile-nav-item"
-              aria-label={`移动端${item.label}`}
-              aria-current={view === item.id ? "page" : undefined}
-              onClick={() => {
-                if (item.id === "workspace" && activeHost === null) {
-                  setView("hosts");
-                  return;
-                }
-                setView(item.id);
-              }}
-            >
-              <span className="mobile-nav-icon" aria-hidden="true">{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+        {navigation.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="mobile-nav-item"
+            aria-label={`移动端${item.label}`}
+            aria-current={view === item.id ? "page" : undefined}
+            onClick={() => go(item.id)}
+          >
+            <Icon name={item.icon} size={18} />
+            <span>{item.label}</span>
+          </button>
+        ))}
       </nav>
 
       {runtime?.mockConfirmation && <MockConfirmationHost confirmation={runtime.mockConfirmation} />}

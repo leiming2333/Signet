@@ -21,6 +21,9 @@ pub enum AuditKind {
     ToolCall,
     Connection,
     Policy,
+    /// Human-initiated file transfer (contract v1.7 §10.1). Never produced by an
+    /// AI proposal, so it has no approval row next to it.
+    FileTransfer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -38,6 +41,8 @@ pub enum AuditOutcome {
     Connected,
     Disconnected,
     Evaluated,
+    /// File transfer completed (contract v1.7 §10.1).
+    Transferred,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -88,6 +93,7 @@ pub struct AuditQuery {
     pub host_id: Option<String>,
     pub session_id: Option<String>,
     pub kind: Option<AuditKind>,
+    pub outcome: Option<AuditOutcome>,
     pub from: Option<String>,
     pub to: Option<String>,
     /// Opaque backend cursor. The frontend must not parse or build it.

@@ -52,6 +52,11 @@ pub struct AppState {
     pub credentials: Mutex<CredentialStore>,
     /// Live SSH sessions, pending host-key challenges and PTY attachments.
     pub sessions: Arc<Mutex<SessionRegistry>>,
+    /// Native-picked local files awaiting an upload token redemption. Paths stay
+    /// in this map and never reach the webview (contract §6.7).
+    pub local_files: Mutex<ssh::sftp::LocalFiles>,
+    /// In-flight uploads, one per session.
+    pub uploads: Arc<Mutex<ssh::sftp::UploadRegistry>>,
     /// In-memory AI conversations, one per session. Shared with background run
     /// tasks, which outlive the command that started them.
     pub ai: Arc<ai::AiService>,
@@ -101,6 +106,8 @@ impl AppState {
             database: Arc::new(Mutex::new(connection)),
             credentials: Mutex::new(CredentialStore::new()),
             sessions: Arc::new(Mutex::new(SessionRegistry::new())),
+            local_files: Mutex::new(ssh::sftp::LocalFiles::new()),
+            uploads: Arc::new(Mutex::new(ssh::sftp::UploadRegistry::new())),
             ai: Arc::new(ai::AiService::new()),
             approvals: Arc::new(approval::ApprovalService::new(Arc::new(
                 approval::native::RfdConfirmer,
@@ -119,7 +126,7 @@ impl AppState {
 fn specta_builder() -> Builder<tauri::Wry> {
     debug_assert_eq!(
         commands::ALL_COMMANDS.len(),
-        30,
+        35,
         "IPC surface drifted from contract.md §6.1"
     );
 
@@ -133,6 +140,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::hosts_credentials_set,
             commands::hosts_credentials_status,
             commands::hosts_credentials_clear,
+            commands::hosts_pick_key_file,
+            commands::transfer_pick_local_file,
+            commands::upload_start,
+            commands::upload_cancel,
             commands::sessions_list,
             commands::session_connect,
             commands::session_resolve_host_key,
@@ -155,6 +166,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings_set_api_key,
             commands::settings_clear_api_key,
             commands::settings_test_llm,
+            commands::settings_list_models,
         ])
         .events(collect_events![
             SessionStatusEvent,
@@ -187,6 +199,60 @@ pub fn export_bindings() -> Result<(), String> {
         .map_err(|error| format!("failed to export TypeScript bindings: {error:?}"))
 }
 
+/// Resolves the startup log next to the database without an `AppHandle`, so a
+/// failure before the Tauri runtime exists still has somewhere to go.
+fn startup_log_path(identifier: &str) -> Option<std::path::PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
+        });
+    #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
+    let base: Option<std::path::PathBuf> = None;
+    base.map(|base| base.join(identifier).join("startup.log"))
+}
+
+/// Best-effort append to the startup log. Logging must never abort startup or
+/// leak into the error path, so every failure is swallowed.
+fn append_startup_log(path: &std::path::Path, line: &str) {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let _ = writeln!(file, "{} {line}", storage::now_rfc3339_millis());
+}
+
+/// Mirrors panics into the startup log and chains to the default hook.
+///
+/// A windows-subsystem binary loses stderr once detached from the console, so a
+/// setup panic (for example a locked WebView2 user-data folder) is otherwise
+/// invisible. Panic payloads in this codebase carry no key material; secrets
+/// are zeroized and never formatted into panics.
+fn install_startup_panic_hook(log_path: Option<std::path::PathBuf>) {
+    let Some(log_path) = log_path else {
+        return;
+    };
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        append_startup_log(&log_path, &format!("panic: {info}"));
+        default_hook(info);
+    }));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -204,8 +270,11 @@ pub fn run() {
     tracing::info!("sshai backend starting");
 
     let builder = specta_builder();
+    let context = tauri::generate_context!();
+    let log_path = startup_log_path(context.config().identifier.as_str());
+    install_startup_panic_hook(log_path.clone());
 
-    tauri::Builder::default()
+    let result = tauri::Builder::default()
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {
             builder.mount_events(app);
@@ -218,8 +287,14 @@ pub fn run() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running SSHAI");
+        .run(context);
+
+    if let Err(error) = result {
+        if let Some(path) = &log_path {
+            append_startup_log(path, &format!("tauri runtime error: {error}"));
+        }
+        panic!("error while running SSHAI: {error}");
+    }
 }
 
 #[cfg(test)]
@@ -236,5 +311,29 @@ mod tests {
         // Does not write the file: only asserts the builder is constructible.
         let builder = specta_builder();
         drop(builder);
+    }
+
+    #[test]
+    fn startup_log_path_uses_the_os_data_dir() {
+        let path = startup_log_path("com.sshai.app").expect("path");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some("startup.log")
+        );
+        assert!(path.to_string_lossy().contains("com.sshai.app"));
+    }
+
+    #[test]
+    fn append_startup_log_creates_and_appends() {
+        let directory =
+            std::env::temp_dir().join(format!("sshai-startup-log-{}", uuid::Uuid::new_v4()));
+        let path = directory.join("startup.log");
+        append_startup_log(&path, "first");
+        append_startup_log(&path, "second");
+        let content = std::fs::read_to_string(&path).expect("read");
+        assert!(content.contains("first"));
+        assert!(content.contains("second"));
+        assert_eq!(content.lines().count(), 2);
+        std::fs::remove_dir_all(&directory).ok();
     }
 }

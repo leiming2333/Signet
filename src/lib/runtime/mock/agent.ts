@@ -14,6 +14,14 @@ import type { MockSessions } from "./sessions";
 import type { MockSettings } from "./settings";
 import { APPROVAL_TTL_MS, assertKnownFields, clone, id, timestamp, type Scheduler } from "./support";
 
+/**
+ * Mirrors `ai::MAX_USER_TEXT_BYTES` (`commands.rs`): the backend measures the
+ * trimmed text in UTF-8 **bytes**, not characters, so a long CJK prompt is
+ * rejected here exactly as it would be there.
+ */
+const MAX_USER_TEXT_BYTES = 16 * 1024;
+const textEncoder = new TextEncoder();
+
 type Payload<Event> = Event extends AiEvent ? Omit<Event, "runId" | "seq" | "at"> : never;
 type Run = {
   handle: AiRunHandle;
@@ -246,15 +254,22 @@ export function createAgent(options: {
         const view = conversation(sessionId);
         return clone({ ...view, messages: view.messages.slice(-200), toolCalls: view.toolCalls.slice(-100), proposals: view.proposals.slice(-100) });
       },
-      aiSendMessage: async (sessionId: string, text: string, onEvent: RuntimeChannel<AiEvent>): Promise<AiRunHandle> => {
+      aiSendMessage: async (sessionId: string, text: string, onEvent: RuntimeChannel<AiEvent>, model: string | null): Promise<AiRunHandle> => {
         options.sessions.requireConnected(sessionId);
+        // Validation order mirrors the backend: the text is checked before the
+        // model configuration, so a bad prompt reports the field the user can
+        // actually fix instead of "provider not configured".
+        if (typeof text !== "string" || !text.trim()) throw commandError("invalidArgument", false, { field: "text" });
+        const trimmed = text.trim();
+        if (textEncoder.encode(trimmed).length > MAX_USER_TEXT_BYTES) throw commandError("invalidArgument", false, { field: "text" });
+        // Per-run override (contract v1.5): validated but never written back.
+        options.settings.resolveModelOverride(model);
         options.settings.requireModel();
-        if (typeof text !== "string" || !text.trim() || Array.from(text).length > 65536) throw commandError("invalidArgument", false, { field: "text" });
         if ([...runs.values()].some((run) => run.sessionId === sessionId && !run.finished)) throw commandError("runBusy", true);
         const channel = options.channel(onEvent);
         if (onEvent.closed) throw commandError("unavailable", true);
         const view = conversation(sessionId);
-        view.messages.push({ messageId: id(), role: "user", text: redactForDisplay(text), at: timestamp(), toolCallId: null });
+        view.messages.push({ messageId: id(), role: "user", text: redactForDisplay(trimmed), at: timestamp(), toolCallId: null });
         const handle = { runId: id(), conversationId: view.conversationId, startedAt: timestamp() };
         const run: Run = { handle, sessionId, channel, seq: 0, finished: false, cancelling: false, cancellations: [], stopClose: () => {} };
         runs.set(handle.runId, run);

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import type { ApprovalResult, CommandProposal, HostSummary } from "../../bindings";
 import { commandError, toErrorView, type ErrorView } from "../../lib/errors";
 import { createRuntime, type Runtime } from "../../lib/runtime";
-import ApprovalPanel from "./ApprovalPanel";
-import MockConfirmationHost from "./MockConfirmationHost";
+import ApprovalPanel from "../../components/approval/ApprovalPanel";
+import MockConfirmationHost from "../../components/runtime/MockConfirmationHost";
 
 type Phase = "idle" | "loading" | "ready" | "waiting" | "disconnected";
 
@@ -115,7 +115,7 @@ export default function RuntimeHarness() {
       }
     });
     try {
-      await runtime.client.commands.aiSendMessage(sessionId, "固定 mock 诊断验证", channel);
+      await runtime.client.commands.aiSendMessage(sessionId, "固定 mock 诊断验证", channel, null);
     } catch (reason) {
       channel.dispose();
       setError(toErrorView(reason));

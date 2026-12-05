@@ -36,7 +36,6 @@ describe("WorkspacePanel credential recovery", () => {
       <WorkspacePanel
         client={runtime.client}
         host={host}
-        confirmation={runtime.confirmation}
         onExit={vi.fn()}
       />,
     );
@@ -74,7 +73,6 @@ describe("WorkspacePanel credential recovery", () => {
       <WorkspacePanel
         client={runtime.client}
         host={host}
-        confirmation={runtime.confirmation}
         onExit={vi.fn()}
       />,
     );

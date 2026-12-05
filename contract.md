@@ -1,13 +1,13 @@
-# SSHAI IPC 契约 v1.2
+# SSHAI IPC 契约 v1.7
 
 - 状态：目标契约，Phase 0 基线
-- 契约版本：v1.3（对 v1 的兼容修订；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令）
-- 日期：2026-12-02
+- 契约版本：v1.7（对 v1 的兼容修订；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道）
+- 日期：2026-12-05
 - 适用版本：SSHAI 0.1.x
 - 权威来源：`src-tauri` 中的 Rust 类型、命令实现和 tauri-specta 导出结果
 - 前端入口：`src/bindings.ts`
 
-这版契约描述目标行为。Rust 侧已注册并交付本契约全部 30 个命令与 3 个事件：主机存储、SSH、终端、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
+这版契约描述目标行为。Rust 侧已注册并交付本契约全部 35 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
 
 ### 变更记录
 
@@ -40,6 +40,41 @@
 2. §5.5 新增 `LlmTestResult`：`latencyMs` 与 `replyPreview`。
 3. §6.6 规定自检语义：只发一次最小请求，不写对话、审计或持久化，不回传密钥；预览已脱敏且不超过 200 字节；总超时 15 秒。
 4. 不新增错误码：失败复用 §4.4 的 `providerNotConfigured` / `providerAuthFailed` / `providerRateLimited` / `providerUnavailable` / `contextTooLarge` / `modelRefused`，超时复用 §4.1 的 `timeout`。
+
+**v1.4（2026-12-04，兼容修订。新增一个可选查询字段，未修改既有命令、事件、错误码集合或其他字段）**
+
+1. §5.5：`AuditQuery` 新增可选 `outcome`，按 `AuditOutcome` 精确过滤，与 `kind` / `hostId` / `sessionId` / 时间范围叠加取交集；cursor 的指纹因此包含 `outcome`。
+2. 该改动覆盖 PRD §5.7「按决策过滤」：审计列表的「决策」就是记录的 `outcome`，不单独引入 `decision` 过滤（`decision` 只有审批类记录才有，覆盖面不如 `outcome`）。
+3. `export_bindings` 的 diff 只有 `AuditQuery` 一处。
+
+**v1.5（2026-12-04，兼容修订。新增一个命令和一个可选入参，未修改既有命令名、事件、错误码集合或已有类型字段）**
+
+1. §6.1 新增 `settings_list_models`（无入参，返回 `LlmModelCatalog`）。它用**已保存**的配置向 provider 查询可用模型，解决「模型名只能手填、拼错要等发送时才失败」。命令数 30 → 31。
+2. `ai_send_message` 新增可选 `model`：只影响该 run，不写回设置。设置页的模型成为默认值，对话面板可临时覆盖。模型名走与 `settings_update_llm` 相同的校验（非空、≤128 字符、无控制字符），失败返回 `invalidArgument` 且带 `field: "model"`。
+3. §5.5 新增 `LlmModelCatalog`：`models`（模型名数组，按名称排序、去重）与 `source`（`provider` 表示真实查询成功，`unavailable` 表示查询失败需回退到自由输入）。
+4. `settings_test_llm` 新增可选 `model`：允许在保存前验证一个候选模型名，仍不写对话、不写审计、不落盘。
+
+为什么这样设计：模型选择有三个层次，契约必须能区分。「默认模型」是设置（已有 `settings_update_llm`）；「本次对话用哪个」是 run 参数（新增可选 `model`）；「有哪些可选」是查询（新增 `settings_list_models`）。把三者混成一次写设置，会让临时切换污染全局配置，也会让「试一下这个模型行不行」变成一次持久化副作用。
+
+**v1.6（2026-12-05，兼容修订。新增一个命令，未修改既有命令、事件、错误码集合或已有类型字段）**
+
+1. §6.1 新增 `hosts_pick_key_file`（无入参，返回 `string | null`）：打开原生文件选择框，只返回用户选中的**路径字符串**；取消返回 `null`，不是错误。命令数 31 → 32。
+2. 该命令**不读文件**：不打开、不读取、不哈希、不校验内容，也不返回大小、权限或任何字节信息。`keyPath` 仍是 §5.1 的元数据，私钥内容与口令继续只走 `hosts_credentials_set`。
+3. 不新增错误码：选择框打不开复用 §4.4 的 `unavailable`（可重试）；取消不是错误，不返回 `cancelled`。
+4. 前端仍允许手动填写路径；选择框只是减少手输错误，不构成 `keyPath` 的唯一来源。
+
+**v1.7（2026-12-05，兼容修订。新增 3 个命令、1 个通道、3 个错误码、1 个审计类型和 1 个审计结果，未修改既有命令名、事件名或已有类型字段）**
+
+1. §6.1 新增 `transfer_pick_local_file`（无入参，返回 `LocalFileSelection | null`）、`upload_start`（`sessionId`、`localToken`、`remotePath`、`overwrite`、`progress` 通道）和 `upload_cancel`（`transferId`）。命令数 32 → 35。
+2. §5.6 新增 `LocalFileSelection`、`UploadInfo`、`UploadEvent`、`UploadOutcome` 类型；§8.3 新增上传进度通道语义。
+3. §4.2 新增错误码 `sftpUnavailable`、`remotePathDenied`（均不可重试）与 `transferBusy`（可重试）。错误码总数 42 → 45。
+4. §10.1 新增「人工发起的文件传输」审计记录点，§5.5 的 `AuditKind` 增加 `fileTransfer`，`AuditOutcome` 增加 `transferred`。
+
+**为什么 `upload_start` 不接收本地路径，而接收选择令牌**：webview 是不可信的（§2.1）。如果 `upload_start` 直接接收本地路径，被控制的 webview 就能把本机任意文件传到任意远端主机，这是一个原本不存在的读取能力。因此本地路径只能来自原生选择框，后端把路径留在 Rust 侧，只发一个短期、单机专用的不透明令牌；`upload_start` 只接受这个令牌。令牌不携带路径信息，前端无法伪造出「另一个文件」。
+
+**为什么不要求逐次审批**：这次的上传由人在 UI 里主动发起，与「AI 提议 → 审批 → 执行」不是同一条通道，性质上等同人工终端输入（PRD §7 SEC-14）。它仍然会写审计，但审计写入是 best effort，不会因为没有审计密钥就阻止人工传输；这与 AI 执行路径的失败关闭策略不同，两条路径不可混用。
+
+**为什么默认不覆盖**：远端已存在同名文件时默认返回 `conflict`，必须由用户显式勾选「覆盖」才会截断写入。这是防止「点错目录把线上配置清空」的最低要求。
 
 ## 1. 契约地位与变更规则
 
@@ -164,6 +199,9 @@ type CommandError = {
 | `terminalNotAttached` | 会话没有 PTY | 是 | 重新 attach |
 | `ptyUnavailable` | 远端拒绝分配 PTY | 否 | 提示服务器限制 |
 | `hostInUse` | 主机仍有活动会话，不能删除 | 否 | 先断开再删除 |
+| `sftpUnavailable` | 远端拒绝 SFTP 子系统 | 否 | 提示该主机不支持文件传输 |
+| `remotePathDenied` | 远端拒绝写入该路径（权限或不存在） | 否 | 检查远端目录权限与路径 |
+| `transferBusy` | 该会话已有进行中的上传 | 是 | 等待当前传输结束或先取消 |
 
 ### 4.3 审批与策略
 
@@ -242,6 +280,25 @@ type CommandError = {
 - `TerminalClosedEvent`：`sessionId`、`terminalId`、`reason`、`message`。`reason` 为 `remoteEof`、`userDetach`、`connectionLost`、`replaced`、`ackTimeout`、`backendError` 之一。
 - 输出通道类型是 `Channel<ArrayBuffer>`，只传原始字节。
 
+### 5.6 文件上传
+
+- `LocalFileSelection`：`localToken`、`fileName`、`sizeBytes`。`fileName` 只是选择框返回的**基名**，用于界面显示；`localToken` 是后端生成的不透明字符串，前端不得解析、拼接或跨会话复用。该类型**不含**本地绝对路径，也不含任何文件内容。
+- `UploadInfo`：`transferId`、`sessionId`、`remotePath`、`fileName`、`sizeBytes`、`startedAt`。`remotePath` 是后端规范化后的远端路径（仅用于展示）。
+- `UploadOutcome`：`completed`、`cancelled`、`failed` 三选一。
+- `UploadEvent`：带 `transferId`、`seq`、`at` 的判别联合，`type` 为 `started`、`progress`、`finished`。
+  - `started`：`remotePath`、`sizeBytes`。每个上传的第一条，`seq` 从 1 开始。
+  - `progress`：`transferredBytes`。单调不减的累计值，不按块回放。
+  - `finished`：`outcome`、`transferredBytes`、`error`（失败时的 `CommandError`，其余为 `null`）。每个上传最后一条，必须且只能出现一次。
+
+规则：
+
+- 上传绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的全部上传，并以 `finished(cancelled)` 收尾。旧会话的 `transferId` 不可复用。
+- 一个会话同一时间最多一个上传；第二个并发请求返回 `transferBusy`，不排队。
+- 进度事件的 `seq` 在同一 `transferId` 内连续递增；`finished` 之后不再发送该传输的事件。
+- 进度通道只传字节计数与结果，不传文件内容、本地路径或远端主机凭据。
+- 远端已存在目标且 `overwrite` 为 `false` 时返回 `conflict`，不创建、不截断。
+- 取消与失败都可能留下远端半成品文件；后端**不自动删除**它（删除是另一个能力，见 §11）。界面必须明确告知这一点。
+
 ### 5.4 AI 与审批
 
 - `RiskAssessment`：后端算出的风险。含 `level`、`capabilities`、`summary`、`impact`、`rollback`、`reasons`、`requiresApproval`、`allowedDecisions`、`policyVersion`。前端只展示，不重算。
@@ -256,12 +313,13 @@ type CommandError = {
 ### 5.5 审计与设置
 
 - `AuditEntry`：只读视图，含 `entryId`、`seq`、`at`、`kind`、`actor`、`sessionId`、`hostId`、`conversationId`、`proposalId`、`command`、`commandHash`、`riskLevel`、`capabilities`、`decision`、`effectiveScope`、`confirmedBy`、`exitCode`、`durationMs`、`outcome`、`hashVersion`、`prevHash`、`hash`。`command` 已脱敏，不返回密文。
-- `AuditQuery`：可选过滤 `hostId`、`sessionId`、`kind`、`from`、`to`、`cursor`、`limit`。
+- `AuditQuery`：可选过滤 `hostId`、`sessionId`、`kind`、`outcome`、`from`、`to`、`cursor`、`limit`。
 - `AuditPage`：`entries` 和 `nextCursor`，按 `seq` 倒序。
 - `AuditVerification`：`valid`、`checkedEntries`、`firstBrokenSeq`、`keyAvailable`、`checkedAt`。`valid` 只有在链完整、密文完整、密钥可用且截断锚点一致时才为 `true`；`firstBrokenSeq` 可以指向一个已不存在的序号（尾部被删除时）。
 - `AppSettings`：`llm`、`policyVersion`、`auditKeyStatus`。`llm` 只含 `provider`、`baseUrl`、`model`、`apiKeyConfigured`。
 - `LlmSettingsInput`：`provider`、`baseUrl`、`model`，不含 API Key。
 - `LlmTestResult`：模型连通性自检结果。`latencyMs` 是一次最小请求的往返耗时（毫秒）；`replyPreview` 是模型回复经后端脱敏后的预览，最多 200 字节，不含提示词、地址或密钥。
+- `LlmModelCatalog`（v1.5）：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端应回退到自由输入而不是声称「没有模型」）。查询只使用已保存配置，不接收前端传入的地址或密钥。
 
 ## 6. 命令
 
@@ -277,6 +335,10 @@ type CommandError = {
 | `hosts_credentials_set` | `hostId`, `credential`, `persist` | `CredentialStatus` | `invalidArgument`, `credentialInvalid`, `notFound`, `credentialStoreUnavailable` | P1 |
 | `hosts_credentials_status` | `hostId` | `CredentialStatus` | `notFound` | P1 |
 | `hosts_credentials_clear` | `hostId` | `void` | `notFound` | P1 |
+| `hosts_pick_key_file` | — | `string \| null` | `unavailable` | P1 |
+| `transfer_pick_local_file` | — | `LocalFileSelection \| null` | `unavailable` | P4 |
+| `upload_start` | `sessionId`, `localToken`, `remotePath`, `overwrite`, `progress` | `UploadInfo` | `invalidArgument`, `notConnected`, `transferBusy`, `sftpUnavailable`, `remotePathDenied`, `conflict` | P4 |
+| `upload_cancel` | `transferId` | `void` | — | P4 |
 | `sessions_list` | — | `SessionSummary[]` | `internal` | P1 |
 | `session_connect` | `hostId` | `SessionConnectResult` | `credentialRequired`, `credentialInvalid`, `credentialStoreUnavailable`, `authFailed`, `hostUnreachable`, `timeout` | P1 |
 | `session_resolve_host_key` | `challengeId`, `decision` | `SessionConnectResult` | `challengeExpired`, `challengeNotFound`, `decisionNotAllowed`, `credentialStoreUnavailable`, `authFailed`, `hostUnreachable` | P1 |
@@ -288,7 +350,7 @@ type CommandError = {
 | `terminal_ack` | `sessionId`, `bytes` | `void` | — | P1 |
 | `terminal_detach` | `sessionId` | `void` | — | P2 |
 | `ai_conversation_get` | `sessionId` | `ConversationView` | `notFound` | P3 |
-| `ai_send_message` | `sessionId`, `text`, `onEvent` | `AiRunHandle` | `invalidArgument`, `notFound`, `runBusy`, `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `contextTooLarge` | P3 |
+| `ai_send_message` | `sessionId`, `text`, `onEvent`, `model` | `AiRunHandle` | `invalidArgument`, `notFound`, `runBusy`, `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `contextTooLarge` | P3 |
 | `ai_cancel_run` | `runId` | `void` | `runNotFound` | P3 |
 | `approval_decide` | `proposalId`, `decision` | `ApprovalResult` | `approvalNotFound`, `approvalExpired`, `approvalAlreadyDecided`, `decisionNotAllowed`, `scopeNotAllowed`, `policyDenied`, `commandChanged`, `unavailable` | P2 |
 | `audit_list` | `query` | `AuditPage` | `invalidArgument`, `auditUnavailable` | P2 |
@@ -298,7 +360,8 @@ type CommandError = {
 | `settings_update_llm` | `input` | `AppSettings` | `invalidArgument`, `invalidProvider` | P3 |
 | `settings_set_api_key` | `apiKey` | `AppSettings` | `invalidArgument`, `credentialStoreUnavailable` | P3 |
 | `settings_clear_api_key` | — | `AppSettings` | `credentialStoreUnavailable` | P3 |
-| `settings_test_llm` | — | `LlmTestResult` | `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `contextTooLarge`, `modelRefused`, `timeout` | P3 |
+| `settings_test_llm` | `model` | `LlmTestResult` | `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `contextTooLarge`, `modelRefused`, `timeout` | P3 |
+| `settings_list_models` | — | `LlmModelCatalog` | `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `timeout` | P3 |
 
 ### 6.2 主机命令语义
 
@@ -307,6 +370,7 @@ type CommandError = {
 - `hosts_credentials_set` 的 `credential.type` 必须和主机的 `authKind` 匹配：`password` 主机只接受密码，`privateKey` 主机只接受口令。
 - `hosts_delete` 不接受 `force` 参数。活动会话必须先断开。
 - `hosts_list` 的连接状态来自当前进程的会话表，不读历史状态。
+- `hosts_pick_key_file` **打不开**选择框时返回 `unavailable`，而不是当作「用户取消」返回 `null`。区分依据：原生对话框在有用户交互时至少需要数百毫秒；若它在极短时间内就以空结果返回，说明对话框根本没有显示（Windows 上常见原因是所在线程的 COM 单元未初始化，或对话框没有父窗口而开在应用窗口后面）。用户真正点「取消」仍返回 `null`，不是错误。
 
 ### 6.3 会话与终端命令语义
 
@@ -352,7 +416,20 @@ type CommandError = {
 - `settings_update_llm` 的 `baseUrl` 只接受 `http://` 或 `https://`。非本机地址必须用 HTTPS；URL 里不能带用户名、密码或查询串中的密钥。
 - `settings_set_api_key` 只写钥匙串，返回的 `AppSettings` 只带 `apiKeyConfigured: true`。任何日志、错误、事件都不能回显 key。
 - `settings_clear_api_key` 幂等。
-- `settings_test_llm` 使用**已保存**的模型配置，不读取前端表单值；未保存的修改必须先保存再自检。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；模型或 Key 未配置时失败关闭返回 `providerNotConfigured`，不发请求。
+- `settings_test_llm` 使用**已保存**的模型配置，不读取前端表单值；未保存的修改必须先保存再自检。`model` 为 `null` 或空字符串时使用已保存的默认模型；非空时只覆盖这一次自检的模型名（校验规则同 `settings_update_llm`），provider、baseUrl 与 API Key 仍取已保存值，且不写回设置。**候选名优先**：默认模型为空时，只要提供非空 `model` 仍可自检（这正是「保存前验证候选名」的用途）；只有既无候选名又没有默认模型时才失败关闭。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；模型或 Key 未配置时失败关闭返回 `providerNotConfigured`，不发请求。
+- `settings_list_models`（v1.5）用**已保存**配置向 provider 查询模型列表：Ollama 走 `GET {baseUrl}/api/tags`，OpenAI 兼容走 `GET {baseUrl}/models`。只读取模型标识，不返回任何其他字段；结果去重、排序并截断到 500 项。查询失败时返回 `source: "unavailable"` 并带空列表，**不**伪造空列表为「该 provider 没有模型」。该命令总超时 8 秒，不写设置、不写审计、不创建会话。**模型名不是前置条件**：全新安装（默认模型为空）也能拉取列表，因为该命令的用途是帮用户挑一个模型；地址不合法或 OpenAI 兼容缺 Key 仍在发请求前失败关闭。
+- `ai_send_message` 的可选 `model`（v1.5）只作用于该 run：它替换当次请求的模型名，不写回设置、不影响后续 run，也不改变设置页显示的默认模型。空字符串或纯空白等同于未提供（使用已保存的默认模型）；非空时按 §6.6 的模型名规则校验，失败返回 `invalidArgument` 且 `field` 为 `model`。同一 run 的所有模型轮次（含工具调用后的续轮）使用同一个模型。
+
+### 6.7 文件上传命令语义
+
+- `transfer_pick_local_file` 打开原生文件选择框，返回 `LocalFileSelection` 或 `null`（取消不是错误）。它只读取文件元数据（基名与大小）用于界面显示，**不读取文件内容**；绝对路径留在 Rust 侧。选择框打不开时返回 `unavailable`，与「用户取消」区分开（判定方式同 §6.2 的 `hosts_pick_key_file`）。
+- 令牌有效期 10 分钟且只能消费一次。过期、已使用或不属于本进程的令牌返回 `invalidArgument`，不透露原因细节。
+- `upload_start` 只接受令牌，不接受本地路径。它先校验令牌、会话状态、远端路径与并发槽位，再返回 `UploadInfo`；实际传输在后台进行，进度通过 `progress` 通道发送。
+- `remotePath` 必须是绝对路径（以 `/` 开头）或以 `~/` 开头的家目录路径，长度 1–4096，不能含 NUL 或 `\r`、`\n`，不能是目录（以 `/` 结尾）。上下文字符串不做 shell 展开，SFTP 不接受 `~`：`~/` 前缀由后端解析为该用户的家目录后再发送。
+- 远端路径的最终决策在服务器侧：权限不足返回 `remotePathDenied`，目标已是目录返回 `remotePathDenied`，不存在父目录返回 `remotePathDenied`。这些都不是可重试错误。
+- `upload_cancel` 幂等：未知或已结束的 `transferId` 返回成功。取消在下一个块边界生效，已经写入的字节保留在远端。
+- 上传走独立的 SFTP 子系统通道（`sftp`），与 PTY、AI exec 通道复合同一条 SSH 传输连接（§6.3）。它不写入 PTY，不经过 AI 工具循环，也不产生 `CommandProposal`。
+- 传输期间前端不得复用该 `transferId` 发起第二个上传；结束后 `transferId` 不可复用。
 
 ## 7. 全局事件
 
@@ -413,6 +490,24 @@ v1.2 起，`src/bindings.ts` 的 `events.*.listen` 由生成器提供，回调�
 - `approvalResolved` 在人工批准、人工拒绝、过期或取消时发送。取消的 `result.status` 是 `denied`，`proposal.status` 是 `cancelled`，两者含义不同：前者是审批结果，后者是提议生命周期。
 - 执行前后端必须重新校验提议状态、命令哈希、策略、会话代际和 120 秒窗口；任一项失败时发 `toolCallFinished(error)`，不拉起进程。
 - 工具结果最多 64 KiB，超出截断并标注；回填模型和事件预览前都先脱敏，`resultPreview` 最多 2 KiB。
+
+### 8.3 上传进度通道
+
+`upload_start` 传入 `Channel<UploadEvent>`。后端返回 `UploadInfo` 后开始发送事件。
+
+| type | 关键字段 | 说明 |
+|---|---|---|
+| `started` | `remotePath`, `sizeBytes` | 第一条，`seq` 从 1 开始。 |
+| `progress` | `transferredBytes` | 累计已写入远端的字节数，单调不减。 |
+| `finished` | `outcome`, `transferredBytes`, `error` | 最后一条，必须且只能出现一次。 |
+
+规则：
+
+- 通道保证同一 `transferId` 内有序。前端忽略 `seq <= lastSeq` 的重复或乱序事件。
+- `progress` 节流到约 100 ms 一次或每 1 MiB 一次，取先到者，避免小文件刷屏。
+- `finished` 之后不再发送该传输的事件；前端此时才可以把状态改为完成、已取消或失败。
+- 通道发送失败（webview 已销毁）时后端停止传输并按 `failed` 记录审计，不会无限重试。
+- 通道只传计数与结果，不传文件字节。上传方向的数据由 Rust 直接从磁盘读入 SFTP 通道，不经过 webview。
 
 ## 9. 审批协议
 
@@ -484,6 +579,14 @@ proposalCreated(pending) + proposal 审计
 
 当前所有工具（包括只读工具）都要求人工审批，因此不产生 `toolCall` 免审批记录；`toolCall` 类型保留给后续只读自动放行策略。连接和断开写 `connection` 记录；策略拒绝写 `policy` 记录。审计只追加，不更新、不删除。
 
+人工发起的文件上传单独记录（v1.7）：
+
+1. `fileTransfer` / `started`：在打开 SFTP 目标之前写入，`actor` 为 `human`，`command` 记录脱敏后的 `本地基名 → 远端路径`，并记 `sessionId`、`hostId`。
+2. `fileTransfer` / `transferred`：传输完成时写入，`durationMs` 为耗时。
+3. `fileTransfer` / `failed` 或 `cancelled`：失败或取消时写入。
+
+这条路径的审计是 **best effort**：写入失败只记录日志，不阻止人工上传，也不会把已完成的传输改写成失败。它不写 `proposal` / `approval` 记录，因为不存在 AI 提议，也不存在审批决策；审计里不会出现「已批准」这种会误导事后审查的结论。
+
 ### 10.2 存储字段
 
 内部表字段：
@@ -493,7 +596,7 @@ proposalCreated(pending) + proposal 审计
 | `entry_id` | UUID v4 |
 | `seq` | 单调递增整数，从 1 开始 |
 | `at` | UTC RFC3339 毫秒 |
-| `kind` | `proposal` / `approval` / `execution` / `toolCall` / `connection` / `policy` |
+| `kind` | `proposal` / `approval` / `execution` / `toolCall` / `connection` / `policy` / `fileTransfer` |
 | `actor` | `human` / `agent` / `system` |
 | `session_id`, `host_id`, `conversation_id`, `proposal_id` | 可空外键 |
 | `command_redacted` | 脱敏后的命令文本，用于展示 |
@@ -519,7 +622,7 @@ proposalCreated(pending) + proposal 审计
 - `hash = HMAC-SHA256(chain_key, "sshai-audit-v1\n" + prev_hash + "\n" + canonical_json(payload))`。
 - `payload` 包含除 `hash` 外的所有审计字段，其中命令以 `command_redacted`、`command_sha256`、`command_ciphertext_sha256` 参与，不直接放密文字节。
 - 规范化 JSON 使用 RFC 8785：键排序、UTF-8、无多余空白、数字用整数表示。
-- 主密钥不可用时，AI 执行和审批放行直接失败，返回 `auditKeyUnavailable`；手动终端仍可用，但 UI 必须显示审计不可用警告。
+- 主密钥不可用时，AI 执行和审批放行直接失败，返回 `auditKeyUnavailable`；手动终端仍可用，但 UI 必须显示审计不可用警告。人工发起的文件上传（§6.7）同属手动路径，审计写入不可用时仍可传输，但审计页会缺少对应记录。
 
 ### 10.4 防篡改与权限
 
@@ -554,10 +657,12 @@ proposalCreated(pending) + proposal 审计
 10. 主机密钥变化硬拒绝，不提供忽略按钮。
 11. 所有输入在后端重新校验和 clamp，不能信任前端已经校验过。
 12. Mock adapter 不执行任何真实命令，不保存任何真实秘密。
+13. 本地文件路径只能来自原生选择框，webview 只能拿到不透明令牌；不存在「传任意本地路径到远端」的 command。
+14. 文件上传不写入 PTY、不经过 AI 工具循环、不产生 `CommandProposal`；它和人工终端输入一样，是人的直接动作，走审计但不走审批。
 
 ## 12. Mock 对齐
 
-- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 30 个命令和 3 个事件。
+- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 35 个命令和 3 个事件。
 - Mock 的错误码、状态机、审批限制、审计字段必须和本契约一致；可以简化耗时，但不能放宽安全规则。
 - Mock 的原生确认用明确标注“模拟系统确认”的独立对话框表示，不能直接自动批准。
 - Mock 收到密码、口令或 API Key 时只校验非空，立即丢弃，只保留 `configured` 布尔值。
@@ -569,15 +674,17 @@ proposalCreated(pending) + proposal 审计
 
 - 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
 - 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
-- 命令面测试：30 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 命令面测试：35 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
 - 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`；遗留 `api.ts` 已删除，没有迁移债豁免。
-- 事件清单测试：三个事件名和载荷类型一致，AI 通道事件是判别联合。
+- 事件清单测试：三个事件名和载荷类型一致，AI 通道事件与上传通道事件都是判别联合。
 - 高危拦截：critical 提议的 `allowedDecisions` 不含 scope；UI 不渲染该按钮；直接请求 scope 返回 `decisionNotAllowed`。
 - 原生确认：allowOnce 在没有原生确认时不能执行；原生取消返回 denied；第二个并发确认返回 `conflict`。
 - 拒绝路径：deny 后没有执行记录，审计有 proposal 和 approval 两条。
 - 工具循环：拒绝结果回填模型；批准审计或执行启动审计失败时不执行；4 轮或 8 次调用上限以 `runFinished(failed)` 结束；`assistantMessage` 只包含最后一轮文本。
 - 范围授权：命中范围时命令哈希仍校验；重连后旧范围失效；高危不命中。
 - 终端背压：1 MiB 窗口、ack 累计、30 秒超时、通道断开停止读取。
+- 上传通道：`seq` 连续，重复和乱序被忽略，`finished` 只出现一次；取消在块边界生效；同一会话第二个上传返回 `transferBusy`。
+- 上传令牌：未知、过期、已消费的 `localToken` 返回 `invalidArgument`；`upload_start` 不接受本地路径参数。
 - AI 顺序：seq 连续，重复和乱序被忽略，runFinished 只出现一次。
 - 审计链：篡改任意字段、密文或 prev_hash 都能被 `audit_verify` 发现；删除尾部条目由 `audit.head` 锚点发现。
 - 脱敏：密钥、token、内网地址、二进制和控制字符不会进入 LLM 上下文或前端事件。
@@ -588,18 +695,19 @@ proposalCreated(pending) + proposal 审计
 
 | 能力 | 当前 | 目标阶段 |
 |---|---|---|
-| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（30 命令 / 3 事件 / 42 错误码） | 完成 |
-| 命令注册与错误模型 | 30 命令全部注册并交付；42 码闭集 + `retryable` 派生 | 完成 |
+| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（35 命令 / 3 事件 / 45 错误码） | 完成 |
+| 命令注册与错误模型 | 35 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
 | PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
 | 主机 CRUD、凭据 | P1b 完成主机 CRUD 与 SQLite 持久化；凭据默认只放内存，用户显式选择 `persist: true` 时写入系统钥匙串。`CredentialStatus.persisted` 如实反映，读取失败返回 `credentialStoreUnavailable`，不静默降级。修改认证方式/私钥路径、清除凭据和删除主机会尝试移除钥匙串条目 | 完成 |
 | 会话列表、重连 | P2b 完成：`session_reconnect` 先退役旧会话与 PTY，再以钉死指纹重连；密钥变化硬拒绝。`session-status` 事件已交付（连接/断开/关闭/重连/失败），传输断开由后台观察 `Handle::is_closed` 检测。重连、关闭和断线都会清除审批提议与范围授权 | 完成 |
 | AI 对话、流式、工具调用 | P3 完成：文本对话 + 多轮工具调用。`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON 与 OpenAI 兼容 SSE），工具调用串行、每轮提议都需审批，执行走独立 SSH exec channel；`seq` 连续、`runFinished` 唯一 | 完成 |
 | 审批、Rust 原生确认 | P3 完成：`ApprovalService` 状态机、120 秒 TTL、15 分钟范围授权、幂等决策、`claim_audit` 去重、`recheck_execution` 复算；`rfd` 系统确认框，同一时间只允许一个；批准审计失败时失败关闭 | 完成 |
+| 文件上传（SFTP） | P4 完成：`russh-sftp` 子系统复用现有 SSH 传输；本地路径只来自原生选择框，webview 只拿一次性令牌；`upload_start` / `upload_cancel` 与 `Channel<UploadEvent>` 进度；默认不覆盖已存在文件；写 `fileTransfer` 审计（best effort） | 完成 |
 | 审计、哈希链、加密命令 | P2a + P3 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现；连接、提议、审批、执行写真实记录，提议/批准/执行启动失败关闭 | 完成 |
 | 设置、BYOK、Ollama | 设置后端完成：5 个 `settings_*` 命令真实实现。非秘密配置（provider / baseUrl / model）存 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。`settings_test_llm` 用已保存配置发一次最小自检请求，不写对话或审计。LLM 调用由 P3 消费这些配置 | 完成 |
 
-| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 30 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
+| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 35 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
 
 契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
 
@@ -616,7 +724,7 @@ proposalCreated(pending) + proposal 审计
 ### 14.2 应用外壳与主机元数据页（2026-11-26）
 
 - 本次只改前端：新增应用外壳、导航、主机元数据页、主机 store 和对应测试；没有新增 command、event、字段或错误码，没有修改 Rust 与 bindings。
-- 主机页只消费 `hosts_list`、`hosts_get`、`hosts_create`、`hosts_update`、`hosts_delete` 与 `HostSummary` / `HostInput` / `HostDetail` 类型。表单只收集 label、host、port、username、authKind、keyPath（路径字符串），不含密码、口令或私钥内容输入。
+- 主机页只消费 `hosts_list`、`hosts_get`、`hosts_create`、`hosts_update`、`hosts_delete`、`hosts_pick_key_file` 与 `HostSummary` / `HostInput` / `HostDetail` 类型。表单只收集 label、host、port、username、authKind、keyPath（路径字符串），不含密码、口令或私钥内容输入；`hosts_pick_key_file` 只回填路径，前端不读取文件。
 - 删除确认、冲突、`hostInUse` 与字段校验错误都来自 mock 后端；页面不提供强制删除，不缓存主机数据到 storage。
 - 连接、主机指纹挑战、凭据输入、终端、AI、审计和设置仍是明确的“未实现”占位页。真实模式继续失败关闭，不因新增页面而开放 `REAL_CONTRACT_READY`。
 - 旧 `AppPrototype.tsx` / `ConnectPanel.tsx` / `TerminalView.tsx` / `lib/api.ts` 保留在磁盘但未挂载；全项目“无裸 invoke”与 `csp: null` 阻断项仍未关闭。
@@ -766,7 +874,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 - **写入**：`settings_update_llm` 先校验再在一个事务里写三行，校验失败时一行都不落盘（有单测覆盖「非法更新不改动已存值」）。
 - **校验**（§6.6，纯函数 + 单测）：`baseUrl` 仅接受 `http://` / `https://`；非本机地址（非 `localhost` / `127.0.0.1` / `::1` / `0.0.0.0`）必须 HTTPS；拒绝 URL 内嵌用户名或密码、拒绝带 `key` / `token` / `secret` / `password` / `auth` 的查询串、拒绝空白与控制字符、长度上限 2048。模型名必填、≤128 字符、无控制字符。失败返回 `invalidArgument` 且带 `field`（`baseUrl` / `model`）。
 - **API Key**：`settings_set_api_key` 直接写系统钥匙串（service `com.sshai.app`，account `llm-api-key-v1`），长度与空值校验失败返回 `invalidArgument`（`field: apiKey`），钥匙串不可用返回 `credentialStoreUnavailable`；`settings_clear_api_key` 幂等。命令层不记录、不回显、不缓存 key，返回值只有 `apiKeyConfigured`。
-- **审计密钥状态**：`AppSettings.auditKeyStatus` 由 `AppState.audit_keys` 实际是否存在派生（`available` / `unavailable`），不再是固定值。`policyVersion` 取审计模块的 `POLICY_VERSION`。
+- **审计密钥状态**：`AppSettings.auditKeyStatus` 由 `AppState.audit_keys` 实际是否存在派生（`available` / `unavailable`），不再是固定值。`policyVersion` 取 `policy::POLICY_VERSION`（见 §14.24，审计行 `policy_version` 同源）。
 - **前端**：`real.ts` 交付 4 个 `settings_*` 命令；设置页在 real 模式可用，加载 / 错误 / 未配置三态齐备。API Key 输入为非受控 `<input type="password">` + ref，提交后无论成败都清空 DOM 值，卸载时再清一次；页面只保留 `apiKeyConfigured`。切换提供方会把 Base URL 重置为该提供方默认值并清空模型，避免把 OpenAI 地址留给 Ollama。
 
 验证：`cargo test --lib` 112 项（新增设置 8 项：URL 规则、模型必填、默认值、trim 持久化、非法更新不落盘、snapshot 字段）、`pnpm test` 18 文件 / 114 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings` 全部通过。真实桌面验收（`VITE_BACKEND_MODE=real`）：
@@ -854,7 +962,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 
 按 §6.1 / §5.5 / §6.6 的 v1.3 修订新增 `settings_test_llm`（第 30 个命令，无入参，返回 `LlmTestResult`）。这是兼容变更：没有新增事件、错误码或已有类型的字段，`export_bindings` 只新增该命令与 `LlmTestResult` 类型。
 
-- **后端**：复用 `ai_send_message` 的配置解析（`llm_request_config`），因此只使用已保存的 provider / baseUrl / model；模型名为空、地址不合法、OpenAI 兼容缺 Key 都在发请求前失败关闭为 `providerNotConfigured`。`ai::provider::probe` 复用同一个流式客户端，发送固定的 system + user 提示，不提供工具，不创建会话、不写对话、不写审计。回复在 sink 中累计，超过 2 KiB 立即停止读取（不会缓冲无界输出），再经 `audit::redact::redact_command` 脱敏并截断到 200 字节（含省略号）。总超时 15 秒，超时映射为 `timeout`；其余失败复用 `ai::provider_error` 的契约映射。
+- **后端**：复用 `ai_send_message` 的配置解析（`llm_request_config`），因此只使用已保存的 provider / baseUrl / model；模型名为空、地址不合法、OpenAI 兼容缺 Key 都在发请求前失败关闭为 `providerNotConfigured`。（v1.5 起可带候选模型名覆盖，见 §6.6 与 §14.25。）`ai::provider::probe` 复用同一个流式客户端，发送固定的 system + user 提示，不提供工具，不创建会话、不写对话、不写审计。回复在 sink 中累计，超过 2 KiB 立即停止读取（不会缓冲无界输出），再经 `audit::redact::redact_command` 脱敏并截断到 200 字节（含省略号）。总超时 15 秒，超时映射为 `timeout`；其余失败复用 `ai::provider_error` 的契约映射。
 - **前端**：设置页新增「测试连接」按钮，仅在配置未修改时可用（自检使用已保存配置）；进行中禁用重复提交，成功显示往返耗时与回复预览（纯文本 `<pre>`），失败显示错误码与恢复建议。`real.ts` 的 `DELIVERED_COMMANDS` 加入 `settingsTestLlm`；mock 复用同一套模型故障 fixture，返回本地假延迟与假预览，不联网。
 - **真机验收**（real 模式，生产 CSP 的 debug 产物 + 本地 Ollama 兼容 mock 服务）：保存 `http://127.0.0.1:11435` + `demo` 后点「测试连接」→「自检成功：往返 318 ms」与预览；把 Base URL 改为不可达的 `127.0.0.1:11499` 并保存后测试 → 「模型服务不可达 / 错误码：providerUnavailable」；改回原地址后再次成功（317 ms）。两次自检前后审计表没有新增记录，设置表仍为改回后的地址。
 
@@ -876,8 +984,95 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 
 未完成/风险：钥匙串删除失败不会阻断主机删除或认证方式修改（避免钥匙串故障让主机无法管理），因此极端情况下可能留下应用不再读取的孤立条目；没有“列出/清除全部已保存主机凭据”的维护入口；`hosts_list` 会为每个主机读取一次钥匙串状态，钥匙串服务异常时会退化为未配置。持久化发生在认证成功之前，输错凭据会先写入钥匙串；前端在认证失败后保持对话框以便覆盖，但若用户直接退出应用，错误值会留到下次启动。
 
+### 14.19 审计 outcome 过滤与文档对齐（2026-12-04）
 
+按契约 v1.4 给 `AuditQuery` 增加可选 `outcome`，覆盖 PRD §5.7「按决策过滤」。「决策」取审计记录的 `outcome`（已批准 / 已拒绝 / 已过期等 12 个枚举），不单独按 `decision` 过滤——后者只有审批类记录才有，覆盖面不如 `outcome`。
 
+- **后端**：`AuditQuery` 新增 `outcome: Option<AuditOutcome>`，`audit::store::list` 追加 `AND outcome = ?` 精确匹配，与既有筛选叠加取交集；`export_bindings` 的 diff 只有 `AuditQuery` 一行。
+- **前端**：审计页工具栏新增「决策」下拉（12 个 outcome 枚举，含「全部」），与类型、主机、会话 ID、起止时间组合过滤；重置筛选与空态文案同步覆盖。mock 的字段白名单、cursor 指纹与过滤谓词同步加入 `outcome`。
+- **文档对齐**：PRD §5.2 粘贴阈值与 §6.3 统一为「含换行或超过 4 KiB」；PRD §12 路线图标注 Phase 4 已提前交付的部分（Ollama、钥匙串、审计加密）；PRD §8 审计空态与实现文案对齐；契约标题版本号补齐。
 
+验证：`cargo test --lib`（新增 outcome 精确匹配与空匹配断言）、`pnpm test`（审计筛选测试扩展决策下拉与空态）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` diff 只有预期一行。
 
+未完成/风险：outcome 枚举有 12 个值，下拉较长，后续可按记录类型分组精简；筛选条件下「加载更多」沿用同一 queryFor，mock 的 cursor 指纹校验已覆盖该组合。
 
+### 14.20 对话面板内模型切换（2026-12-04）
+
+对话窗口原先只能显示固定提示，用户必须离开工作区到设置页才能改模型。本次在工作区 AI 面板标题栏加入模型选择器，让「下一轮用哪个模型」就地可见可改。
+
+- **无契约变更**：`ai_send_message` 仍然只有 `sessionId` / `text` / `onEvent`，模型由后端在每次发送时从已保存设置解析（`llm_request_config`，契约 §6.4「不缓存配置」）。因此选择器不传模型，而是通过既有 `settings_update_llm` 写回全局设置。`export_bindings` 无 diff。
+- **为什么写回全局设置而不是每会话模型**：每会话模型需要给 `ai_send_message` 增加可选 `model` 字段，属于契约变更（AGENTS.md §5），且与「一次运行的所有工具轮次必须使用同一个模型」的后端语义耦合。当前只做前端选择器，不发明字段。
+- **为什么选择器只管模型名**：`settings_update_llm` 是整组提交（provider / baseUrl / model），所以切换时把已保存的 provider 与 baseUrl 原样回传；界面上不暴露 baseUrl，避免把已有的 API Key 指向另一个端点。provider 与 baseUrl 仍只在设置页修改。
+- **选项来源**：契约没有「列出可用模型」命令，候选是 `src/lib/settings/model-presets.ts` 的客户端建议列表（按当前 provider）+ 已保存的模型名。选择器不联网。
+- **前端行为**：`ChatModelPicker` 是展示组件，只接收 `llm`、`disabled`、`busy` 与回调，不调用 runtime；容器 `WorkspacePanel` 负责 `settings_get` 读取与 `settings_update_llm` 写入，成功后提示「下一轮请求生效」，失败时回读设置以免界面显示被后端拒绝的值。读取失败只让选择器显示「模型未读取」，不影响终端与对话；实际发送时后端仍以 `providerNotConfigured` 失败关闭。
+- **禁用条件**：流式运行中、连接/凭据处理中、保存进行中禁用。运行中的模型在开始时已解析，中途切换只会误导「当前这一轮用的是谁」。
+
+验证：`pnpm test`（新增 `WorkspacePanel.model.test.tsx`：切换后 `settings_get` 反映新模型且 provider / baseUrl 不变；流式时选择器禁用）、`pnpm typecheck` 通过。
+
+### 14.21 会话级模型、真实模型列表与 API Key 可见性（2026-12-04）
+
+§14.20 的交付把三个问题留成了已知风险，本次用契约 v1.5 全部解决：那次切换会写回**全局**设置；模型名只能手填，拼错要等到发送时才失败；API Key 是否配置在对话面板里不可见。
+
+- **契约 v1.5**：`ai_send_message` 新增可选 `model`（只作用于该 run，不写回设置）；`settings_test_llm` 新增可选 `model`（保存前验证候选名）；新增第 31 个命令 `settings_list_models`（用已保存配置查询 provider 可用模型）与 `LlmModelCatalog` / `LlmModelSource` 类型。三者都是兼容变更：没有改命令名、事件名、错误码集合或既有类型的字段。
+- **后端分层**：`settings::resolve_model_override` 统一处理「空/空白 = 用默认、非空 = 按 §6.6 校验」，`validate_model` 被 `settings_update_llm`、`ai_send_message`、`settings_test_llm` 三处复用，避免三套规则漂移。`ai_send_message` 在**取 run 槽之前**校验并**钉死**本次运行的模型，使工具调用后的续轮不会换模型。
+- **模型发现**：`ai::provider::list_models` 走 `GET {baseUrl}/models`（OpenAI 兼容，带 Bearer）或 `GET {baseUrl}/api/tags`（Ollama），8 秒超时、256 KiB 响应上限、禁跟重定向（避免把 Bearer 交给别的 host）。只提取模型标识；`normalise_models` 再去重、排序、丢弃 `settings_update_llm` 会拒绝的非法名并截断到 500 项——保证下拉里出现的每个值都真能保存。
+- **取消/失败语义**：查询失败、超时或响应形状不认识时返回 `source: "unavailable"` 加空列表，**不**把「查不到」伪装成「没有模型」。前端据此回退到自由文本输入，这条路径有测试覆盖。
+- **前端**：`ChatModelPicker` 拆成两个动作——选择只改**本会话**（`仅本会话` 标记），`设为默认` 才走 `settings_update_llm` 并回读。模型列表可用时渲染 `<select>`，不可用时渲染 `<input>`；自由输入在失焦/回车时提交，避免逐字符回写导致清空后立刻弹回默认值（实现中发现并修掉的真实缺陷）。面板同时显示 `缺 API Key`，把「OpenAI 兼容但钥匙串为空」提前暴露，而不是等发送失败。
+- **设置页**：新增「从提供方获取模型列表」，只在表单未修改时可用（使用已保存的地址与密钥），点击后把真实模型名渲染成可点击的预设。
+
+验证：`pnpm test`（147 通过；`WorkspacePanel.model.test.tsx` 覆盖「本会话覆盖不写设置」「run 参数带上覆盖值」「显式设为默认才写设置且不改 provider/baseUrl」「流式时禁用」「发现不可用回退自由输入」「提升被拒时不改默认值」）、`pnpm exec tsc --noEmit`、`cargo test --lib`（新增 `resolve_model_override` / `normalise_models` / `model_catalog` 与 `list_models` 的真实 HTTP 测试）、`cargo check --all-targets`、`export_bindings` diff 只有 `aiSendMessage`、`settingsTestLlm`、`settingsListModels` 与两个新类型。
+
+未完成/风险：模型列表来自 provider 的自述，不校验该模型是否真的可推理（部分 gateway 会列出无权访问的模型）；`settings_list_models` 在 OpenAI 兼容且钥匙串为空时失败关闭，此时只能手填；没有「列出全部 provider 模型」的缓存，每次刷新都是一次真实请求；`ai_send_message` 的 `model` 只是名字覆盖，不改变 provider 或 baseUrl。
+
+未完成/风险：切换是全局写回，因此设置页与其他会话的模型会一起改变，界面上没有「仅本会话」选项；模型名仍为自由文本语义，没有可用性校验（错误的模型名要等到发送时才由 provider 拒绝）；选择器不显示 `apiKeyConfigured`，OpenAI 兼容缺 Key 时仍要靠发送失败提示。
+
+### 14.22 文件上传（SFTP，2026-12-05）
+
+PRD §4.2 把 SFTP 列为非目标，README 也一直写「SFTP（下一步）」。本次按用户要求补上**单向上传**：把本地文件传到当前会话主机的远端路径，带进度与取消。契约 v1.7 新增 3 个命令、1 个通道、3 个错误码、1 个审计类型与 1 个审计结果。
+
+- **信任边界**：本地路径只来自原生选择框（`transfer_pick_local_file`），后端把绝对路径留在 Rust 侧，webview 只拿到一次性 `localToken`。`upload_start` 只接受令牌，所以被控制的 webview 无法把任意本机文件传到远端，也不能靠伪造参数换成另一个文件。令牌 10 分钟有效、单次消费。
+- **为什么不走审批**：上传由人在 UI 里主动发起，与 AI 提议不是同一条通道，性质等同人工终端输入。它不产生 `CommandProposal`，审计是 best effort：审计密钥不可用时仍能传，但审计页会缺记录。AI 执行路径的失败关闭策略没有被削弱。
+- **传输层**：`russh-sftp 4` 复用现有 `russh 0.65` 传输连接，在独立 channel 上请求 `sftp` 子系统，交给 `SftpSession::new(channel.into_stream())`。不使用 exec + `cat`，因为后者需要 shell 引号转义，容易在异常文件名上出漏洞。
+- **覆盖策略**：目标已存在且 `overwrite=false` 时返回 `conflict`，由用户显式确认后重试；写入用 `WRITE|CREATE`（非覆盖时加 `EXCLUDE`）。取消或失败会留下远端半成品文件，后端不自动删除，界面明确提示。
+- **进度**：`Channel<UploadEvent>` 发送 `started` / `progress` / `finished`，`progress` 节流到约 100 ms 或 1 MiB；`finished` 必须且只能出现一次。前端按 `seq` 丢弃重复与乱序。
+- **并发与生命周期**：一个会话最多一个上传，第二个返回 `transferBusy`；会话关闭、重连、断线时后端取消该会话的所有传输并以 `finished(cancelled)` 收尾。
+- **前端**：工作区新增「文件」面板（连接到主机后才可用），流程是「选择文件 → 填远端路径 → 是否覆盖 → 上传」，显示进度条、已传字节、取消按钮；未连接时显示未连接态，不展示假进度。mock 用定时器模拟分块与取消，不读写真实文件。
+
+验证：`cargo test --lib`（新增令牌一次性/过期、远端路径校验、覆盖冲突、取消在块边界生效、进度节流与 `finished` 唯一、审计 best effort 不阻断传输）、`pnpm test`（新增上传面板四态、进度与取消、`finished` 去重、契约清单 35 命令）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`。
+
+未完成/风险：只支持上传，没有下载、目录浏览、断点续传或远端删除，因此取消后无法在应用内清理半成品文件；`~` 以外的 shell 展开不做（如 `$HOME`），远端路径必须是绝对路径或 `~/` 开头；符号链接与硬链接语义由服务器决定，后端不做解析；上传不做内容校验（不计算远端哈希），完整性只能靠 SFTP 传输层；审计 best effort 意味着密钥不可用期间的上传没有审计记录。
+
+### 14.23 原生文件选择框打不开（2026-12-05）
+
+用户报告「密钥和文件选择窗口无法打开文件选择」。这是**已有缺陷**，不是 v1.7 引入的：`hosts_pick_key_file` 从 v1.6 起就用 `tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::pick_file())`。本次修复两个 Windows 上真实的失败原因，并顺带把上传选择框切到同一条路径。
+
+- **COM 单元不平衡**：rfd 的 Windows 后端每次调用都 `CoInitializeEx` / `CoUninitialize`。Tauri 的阻塞线程池会复用线程，复用的线程可能带着不配对的 COM 单元进入对话框，导致创建失败。现改为**每次弹框起一条专用线程**，保证每个对话框的 COM 初始化与反初始化一一配对。
+- **对话框没有父窗口**：不传 parent 时对话框是无主窗口，在 Windows 上可能开在应用窗口**后面**，用户点完看起来「什么都没发生」。现用 `rfd::FileDialog::set_parent` 绑定主窗口，对话框成为模态子窗口。
+- **错误被吞掉**：`pick_file()` 返回 `Option<PathBuf>`，把**所有**失败都折叠成 `None`，与用户点「取消」无法区分——这正是问题被当成「用户取消」而静默了这么久的原因。现按耗时区分：有真实交互的对话框至少需要数百毫秒，若几十毫秒内就返回空结果，判定为「没打开」，返回 `unavailable` 并在前端显示可读原因与「手动填写路径」的退路；用户真正取消仍返回 `null`。
+- **契约**：语义变化写进 §6.2（`hosts_pick_key_file`）与 §6.7（`transfer_pick_local_file`）。没有新增命令、事件、错误码或类型，`export_bindings` 无 diff。
+- **前端**：`HostFormDialog` 原本已捕获异常并提示「文件选择框没有打开，请手动填写路径」；上传面板的 `useTransfer` 在失败回退到 `idle` 而不是伪装的 `ready`。
+
+验证：`cargo test --lib` 224 项（新增 `classify_pick_result` 的「选中路径」「真实取消不算错」「立即关闭判为不可用」三项）、`pnpm test` 25 文件 / 161 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` 哈希不变。
+
+未完成/风险：`MIN_DIALOG_INTERACTION`（150 ms）是经验阈值——理论上一个极快的人工取消可能被误报成 `unavailable`，代价只是多一条错误提示，不会伪造选中结果；真机 Windows 桌面上的弹框行为仍需人工复验（本仓库当前无法在 CI 中启动真实窗口）；macOS/Linux 后端未受影响，也未在本机验证。
+
+### 14.24 策略版本单一来源（2026-12-05）
+
+审计行的 `policy_version` 列参与哈希链，用来解释「当时按哪套规则表做的决定」。它此前有两个常量：`policy/mod.rs` 的 `sshai-policy-p2b-1`（规则表自己 bump，实际评估用它），以及 `audit/store.rs` 的 `sshai-policy-p2-1`（占位值，写着 "until the policy engine lands (P2b)"，引擎落地后没人回来改）。落库与设置页 `policyVersion` 都用后者，于是**存下来的版本永远比真实规则表旧一版**，历史决策无法按当时的规则复现。
+
+- **修复**：删掉 `audit/store.rs` 的独立常量，改为 `pub use crate::policy::POLICY_VERSION`；`settings` 直接引用 `policy::POLICY_VERSION`。规则表 bump 时两个读点一起跟随，不再有第二份可漂移的字符串。
+- **不影响旧数据**：只改新写入行的取值；已存在的 `p2-1` 行保留原值，链仍然校验通过（版本串本身参与锚定，不回写历史）。
+- **契约**：没有新增 command、event、错误码或字段，`AuditEntry` 依旧不返回 `policy_version`（§10 表）。`export_bindings` 无 diff。
+- **回归测试**：`audit::store::tests::every_row_stamps_the_live_policy_version` 直接读回落库列，断言它等于 `policy::POLICY_VERSION`；`settings::tests::snapshot_reports_key_and_audit_state_without_secrets` 同步改引用，防止再次分叉。
+
+### 14.25 模型发现与自检被「已保存模型」挡住（2026-12-05）
+
+设置页有两个动作的用途正好是**在模型名还没确定时**使用：从 provider 拉取可选模型、用候选名做一次连通性自检。但两者都复用了 `ai_send_message` 的配置解析 `llm_request_config`，而它在解析 provider 时顺带强制「已保存模型名非空」。默认模型按设计是空字符串（不替用户编造模型名），所以全新安装下：
+
+- 「从提供方获取模型列表」必然返回 `providerNotConfigured`——一个用来帮你选模型的按钮，要求你先选好模型；mock 反而写对了（不要求已保存模型），于是 mock 全流程能过、real 过不了。
+- `settings_test_llm` 先解析候选 `model`，再用 `llm_request_config`，候选名被后置的「默认模型必须非空」检查挡掉，「保存前验证候选名」形同虚设。
+
+- **修复**：把配置读取拆成两层。`llm_provider_config` 只解析 provider / baseUrl / API Key（地址与 OpenAI Key 仍失败关闭），返回已保存模型的原值（可能为空）；`require_model` 与 `probe_model` 按调用方需要决定是否要求模型。`settings_list_models` 用前者，不带任何模型前置条件；`settings_test_llm` 用 `probe_model`：候选名优先，没有候选名才回落到默认模型、缺失时报 `providerNotConfigured`。
+- **保留的失败关闭**：`ai_send_message` 仍用严格解析 `llm_request_config`，run 没有可用模型时照旧在发请求前失败，不会因为这次拆分而放宽；baseUrl 不合法、OpenAI 兼容缺 API Key 三种命令一律失败关闭。
+- **契约**：没有新增 command、event、错误码或字段；语义澄清写进 §6.6 两条与 §14.17 的补注。`export_bindings` 无 diff。
+- **回归测试**：`a_probe_can_validate_a_candidate_before_any_model_is_saved`、`a_probe_without_a_candidate_falls_back_to_the_saved_model`、`a_run_still_requires_a_saved_model` 分别锁定「候选优先」「回落默认」「run 不放宽」。

@@ -22,6 +22,12 @@ type Props = {
   error: ErrorView | null;
   onSubmit: (input: HostInput) => Promise<boolean>;
   onCancel: () => void;
+  /**
+   * Opens the native file picker and resolves to the chosen path, or `null` when
+   * the user cancels. Contract v1.6: the backend returns a path string only, so
+   * this form never sees or handles key material.
+   */
+  onPickKeyFile: () => Promise<string | null>;
 };
 
 /**
@@ -29,7 +35,7 @@ type Props = {
  * field: those are one-shot credentials supplied during connect, never stored
  * in a host record or in this form.
  */
-export default function HostFormDialog({ initial, busy, error, onSubmit, onCancel }: Props) {
+export default function HostFormDialog({ initial, busy, error, onSubmit, onCancel, onPickKeyFile }: Props) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const labelRef = useRef<HTMLInputElement>(null);
   const latest = useRef({ onCancel });
@@ -44,6 +50,8 @@ export default function HostFormDialog({ initial, busy, error, onSubmit, onCance
   const [authKind, setAuthKind] = useState<AuthKind>(initial?.authKind ?? "privateKey");
   const [keyPath, setKeyPath] = useState(initial?.keyPath ?? "");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const [picking, setPicking] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -64,6 +72,28 @@ export default function HostFormDialog({ initial, busy, error, onSubmit, onCance
   const cancel = (event: SyntheticEvent) => {
     event.preventDefault();
     if (!busy) latest.current.onCancel();
+  };
+
+  /**
+   * Fills `keyPath` from the native picker. A cancelled dialog is not an error
+   * and keeps whatever was typed; a picker that cannot open is reported inline
+   * so the user can still type the path by hand.
+   */
+  const pickKeyFile = async () => {
+    if (busy || picking) return;
+    setPicking(true);
+    setPickError(null);
+    try {
+      const picked = await onPickKeyFile();
+      if (picked) {
+        setKeyPath(picked);
+        setFieldErrors((current) => ({ ...current, keyPath: undefined }));
+      }
+    } catch {
+      setPickError("文件选择框没有打开，请手动填写路径。");
+    } finally {
+      setPicking(false);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
@@ -182,12 +212,30 @@ export default function HostFormDialog({ initial, busy, error, onSubmit, onCance
         </div>
 
         {authKind === "privateKey" ? (
-          <label className="field">
+          <div className="field">
             <span>私钥路径</span>
-            <input value={keyPath} onChange={(event) => setKeyPath(event.target.value)} placeholder="~/.ssh/id_ed25519" aria-label="私钥路径" aria-invalid={Boolean(fieldError("keyPath"))} />
+            <div className="form-row">
+              <input
+                className="field-grow"
+                value={keyPath}
+                onChange={(event) => setKeyPath(event.target.value)}
+                placeholder="~/.ssh/id_ed25519"
+                aria-label="私钥路径"
+                aria-invalid={Boolean(fieldError("keyPath"))}
+              />
+              <button
+                type="button"
+                className="ghost-button small"
+                disabled={busy || picking}
+                onClick={() => void pickKeyFile()}
+              >
+                {picking ? "选择中…" : "选择文件…"}
+              </button>
+            </div>
             {fieldError("keyPath") && <small className="field-error">{fieldError("keyPath")}</small>}
-            <small className="field-hint">只填写路径；私钥内容和口令永远不会进入此表单。</small>
-          </label>
+            {pickError && <small className="field-error">{pickError}</small>}
+            <small className="field-hint">只保存路径；私钥内容和口令永远不会进入此表单，选择文件也只回填路径。</small>
+          </div>
         ) : (
           <p className="dialog-note" role="note">
             密码将在连接时通过凭据输入，不会保存到主机记录；默认仅本次，可显式选择保存到系统钥匙串。本页面不提供密码输入框。

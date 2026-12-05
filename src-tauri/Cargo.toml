@@ -53,6 +53,10 @@ futures-util = "0.3"
 # Windows require the Common Controls 6.0 assembly, which build.rs already
 # declares for the app and test binaries.
 rfd = { version = "0.18", features = ["common-controls-v6"] }
+# SFTP client for human-initiated file uploads (contract v1.7 §6.7). It reuses
+# the existing russh transport: the crate depends on `russh ^0.65.1`, which is
+# the version already pinned below, so both share one connection.
+russh-sftp = "4"
 
 [dev-dependencies]
 # Test-only: generate an ephemeral host key for the in-process SSH server that

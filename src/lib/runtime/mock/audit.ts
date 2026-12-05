@@ -48,7 +48,7 @@ export function createAudit(options: {
     commands: {
       auditList: async (query: AuditQuery) => {
         requireStorage();
-        assertKnownFields(query, ["hostId", "sessionId", "kind", "from", "to", "cursor", "limit"] satisfies Array<keyof AuditQuery>);
+        assertKnownFields(query, ["hostId", "sessionId", "kind", "outcome", "from", "to", "cursor", "limit"] satisfies Array<keyof AuditQuery>);
         if (!query || typeof query !== "object") throw commandError("invalidArgument");
         const limit = validateInteger(query.limit ?? 50, 1, 100, "limit");
         for (const field of ["from", "to"] as const) {
@@ -57,13 +57,14 @@ export function createAudit(options: {
           }
         }
         if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) throw commandError("invalidArgument");
-        const filters = JSON.stringify([query.hostId ?? null, query.sessionId ?? null, query.kind ?? null, query.from ?? null, query.to ?? null]);
+        const filters = JSON.stringify([query.hostId ?? null, query.sessionId ?? null, query.kind ?? null, query.outcome ?? null, query.from ?? null, query.to ?? null]);
         const cursor = query.cursor ? cursors.get(query.cursor) : null;
         if (query.cursor && (!cursor || cursor.filters !== filters)) throw commandError("invalidArgument", false, { field: "cursor" });
         const filtered = entries.filter((entry) =>
           (!query.hostId || entry.hostId === query.hostId) &&
           (!query.sessionId || entry.sessionId === query.sessionId) &&
           (!query.kind || entry.kind === query.kind) &&
+          (!query.outcome || entry.outcome === query.outcome) &&
           (!query.from || Date.parse(entry.at) >= Date.parse(query.from)) &&
           (!query.to || Date.parse(entry.at) <= Date.parse(query.to)) &&
           (!cursor || entry.seq < cursor.before),

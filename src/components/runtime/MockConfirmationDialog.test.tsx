@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { MockConfirmationRequest } from "../../lib/runtime/mock/confirmation";
 import { connected, mockRuntime, proposal } from "../../test/runtime-helpers";
-import MockConfirmationHost from "../../pages/runtime/MockConfirmationHost";
+import MockConfirmationHost from "./MockConfirmationHost";
 import MockConfirmationDialog from "./MockConfirmationDialog";
 
 describe("explicit mock system confirmation", () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuditKeyStatus, LlmProvider, LlmSettingsInput, LlmTestResult } from "../bindings";
+import type { AuditKeyStatus, LlmModelCatalog, LlmProvider, LlmSettingsInput, LlmTestResult } from "../bindings";
 import SegmentedControl from "../components/common/SegmentedControl";
 import { toErrorView, type ErrorView } from "../lib/errors";
 import { PROVIDER_PROFILES, isPresetModel, presetsFor } from "../lib/settings/model-presets";
@@ -42,6 +42,9 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<LlmTestResult | null>(null);
   const [testError, setTestError] = useState<ErrorView | null>(null);
+  /** Provider-advertised models; `null` until asked, or when unavailable. */
+  const [catalog, setCatalog] = useState<LlmModelCatalog | null>(null);
+  const [fetchingModels, setFetchingModels] = useState(false);
 
   /** Uncontrolled one-shot secret. Never mirrored into React state. */
   const apiKeyRef = useRef<HTMLInputElement>(null);
@@ -121,6 +124,37 @@ export default function SettingsPage() {
     setNotice(null);
   };
 
+  /**
+   * Asks the provider which models it actually has (contract v1.5).
+   *
+   * This is the only way to know a model name is real before saving. It uses the
+   * **saved** endpoint and key, so it must stay disabled while the form is dirty;
+   * a failed query reports "unavailable" and the field stays free text.
+   */
+  const fetchModels = async () => {
+    if (!client || busy || dirty || fetchingModels) return;
+    setFetchingModels(true);
+    setCatalog(null);
+    try {
+      const result = await client.commands.settingsListModels();
+      setCatalog(result);
+      setNotice(
+        result.source === "provider"
+          ? result.models.length > 0
+            ? `提供方报告了 ${result.models.length} 个模型。点击可填入模型名，仍需保存。`
+            : "提供方报告没有可用模型。"
+          : "无法获取模型列表；可以直接输入模型名。",
+      );
+    } catch (reason) {
+      // A discovery failure is informational, not a settings error: the manual
+      // field remains the supported path.
+      setCatalog(null);
+      setTestError(toErrorView(reason));
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
   const save = async () => {
     if (!client || busy) return;
     setBusy(true);
@@ -149,14 +183,21 @@ export default function SettingsPage() {
     }
   };
 
-  /** One minimal request through the backend; nothing is persisted. */
+  /**
+   * One minimal request through the backend; nothing is persisted.
+   *
+   * The model name is passed explicitly (contract v1.5) so the unsaved field can
+   * be checked before saving. `null` means "use the saved default", which is the
+   * normal path when the form is clean. Provider/base URL still come from saved
+   * settings, so an unsaved endpoint can never be probed.
+   */
   const testConnection = async () => {
     if (!client || busy || testing || dirty) return;
     setTesting(true);
     setTestResult(null);
     setTestError(null);
     try {
-      setTestResult(await client.commands.settingsTestLlm());
+      setTestResult(await client.commands.settingsTestLlm(null));
     } catch (reason) {
       setTestError(toErrorView(reason));
     } finally {
@@ -262,7 +303,8 @@ export default function SettingsPage() {
         </p>
       )}
 
-      <div className="settings-grid">
+      <div className="settings-layout">
+        <div className="settings-main">
         <section className="panel settings-panel">
           <h2>模型服务</h2>
 
@@ -338,7 +380,43 @@ export default function SettingsPage() {
               ))}
             </div>
             <small className="field-hint">
-              预设只是填表建议，不会联网查询可用模型；可接受的名称以提供方为准。
+              预设只是填表建议，不联网。要确认真实可用模型，用下方「从提供方获取模型列表」。
+            </small>
+          </div>
+
+          <div className="field">
+            <span>提供方模型</span>
+            <div className="settings-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={busy || dirty || fetchingModels}
+                onClick={() => void fetchModels()}
+              >
+                {fetchingModels ? "查询中…" : "从提供方获取模型列表"}
+              </button>
+            </div>
+            {catalog?.source === "provider" && catalog.models.length > 0 && (
+              <div className="model-presets" role="group" aria-label="提供方模型">
+                {catalog.models.map((name) => (
+                  <button
+                    key={name}
+                    type="button"
+                    className={`model-preset${model === name ? " selected" : ""}`}
+                    aria-pressed={model === name}
+                    disabled={busy}
+                    onClick={() => choosePreset(name)}
+                  >
+                    <span className="model-preset-id">{name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {catalog?.source === "provider" && catalog.models.length === 0 && (
+              <small className="field-hint">提供方报告没有可用模型；可以手动输入。</small>
+            )}
+            <small className="field-hint">
+              只使用已保存的地址与密钥；查询不写设置、不写审计。列表不可用时仍可直接输入模型名。
             </small>
           </div>
 
@@ -385,7 +463,9 @@ export default function SettingsPage() {
             )}
           </div>
         </section>
+        </div>
 
+        <div className="settings-side">
         <section className="panel settings-panel">
           <h2>API Key</h2>
           <p className="settings-key-status" role="status">
@@ -449,6 +529,7 @@ export default function SettingsPage() {
               : "审计主密钥不可用：AI 工具执行会被阻止并返回 auditKeyUnavailable；手工终端仍可使用。"}
           </p>
         </section>
+        </div>
       </div>
     </section>
   );

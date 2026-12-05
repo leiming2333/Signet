@@ -71,6 +71,42 @@ describe("HostsPage", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  /**
+   * Contract v1.6: the picker fills the path field and nothing else. The form
+   * must never gain a credential input because a native dialog exists.
+   */
+  it("fills the key path from the native picker without adding a credential field", async () => {
+    const user = userEvent.setup();
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+    await user.click(screen.getByRole("button", { name: "添加主机" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加主机" });
+
+    const keyPath = within(dialog).getByLabelText("私钥路径") as HTMLInputElement;
+    expect(keyPath).toHaveValue("");
+    await user.click(within(dialog).getByRole("button", { name: "选择文件…" }));
+    await waitFor(() => expect(keyPath).toHaveValue("~/.ssh/sshai-mock-key"));
+
+    // The picker returns a path string only: still no secret input anywhere.
+    expect(within(dialog).queryByLabelText(/密码|口令/)).not.toBeInTheDocument();
+    expect(dialog.querySelector('input[type="password"]')).toBeNull();
+  });
+
+  it("keeps a cancelled picker from clearing what the user typed", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(runtime.client.commands, "hostsPickKeyFile").mockResolvedValue(null);
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+    await user.click(screen.getByRole("button", { name: "添加主机" }));
+    const dialog = await screen.findByRole("dialog", { name: "添加主机" });
+
+    const keyPath = within(dialog).getByLabelText("私钥路径") as HTMLInputElement;
+    await user.type(keyPath, "~/.ssh/manual");
+    await user.click(within(dialog).getByRole("button", { name: "选择文件…" }));
+    await waitFor(() => expect(within(dialog).getByRole("button", { name: "选择文件…" })).toBeEnabled());
+    expect(keyPath).toHaveValue("~/.ssh/manual");
+  });
+
   it("validates required metadata before calling the backend", async () => {
     const user = userEvent.setup();
     render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);

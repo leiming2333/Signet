@@ -1722,9 +1722,25 @@ mod tests {
         turns: Vec<Vec<String>>,
         delay_ms: u64,
     ) -> (String, tokio::task::JoinHandle<()>) {
+        let (base, handle) = serve_ollama_turns_recording(turns, delay_ms).await;
+        // Callers that do not care which model each turn asked for still need the
+        // server task to finish; the recorded names are simply dropped.
+        let handle = tokio::spawn(async move {
+            let _ = handle.await;
+        });
+        (base, handle)
+    }
+
+    /// Same as [`serve_ollama_turns`], but records the `model` field of every
+    /// request body so a test can assert which model each turn used.
+    async fn serve_ollama_turns_recording(
+        turns: Vec<Vec<String>>,
+        delay_ms: u64,
+    ) -> (String, tokio::task::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let handle = tokio::spawn(async move {
+            let mut models = Vec::new();
             for frames in turns {
                 let (mut socket, _) = listener.accept().await.expect("accept");
                 let mut buffer = Vec::new();
@@ -1746,12 +1762,21 @@ mod tests {
                         .and_then(|value| value.trim().parse::<usize>().ok())
                         .unwrap_or(0);
                     if buffer.len() >= end + 4 + length {
+                        // Record the model this turn asked for.
+                        if let Ok(body) = serde_json::from_slice::<serde_json::Value>(
+                            &buffer[end + 4..end + 4 + length],
+                        ) {
+                            if let Some(model) = body.get("model").and_then(|value| value.as_str())
+                            {
+                                models.push(model.to_string());
+                            }
+                        }
                         break;
                     }
                 }
                 let head = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nConnection: close\r\n\r\n";
                 if socket.write_all(head.as_bytes()).await.is_err() {
-                    return;
+                    return models;
                 }
                 for frame in frames {
                     if socket
@@ -1759,12 +1784,13 @@ mod tests {
                         .await
                         .is_err()
                     {
-                        return;
+                        return models;
                     }
                     tokio::time::sleep(Duration::from_millis(delay_ms)).await;
                 }
                 let _ = socket.shutdown().await;
             }
+            models
         });
         (format!("http://{address}"), handle)
     }
@@ -2112,6 +2138,123 @@ mod tests {
         }
         assert_eq!(service.view("session-1").messages.len(), 1);
         assert!(!service.has_active_run("session-1"));
+    }
+
+    /// Contract v1.5: `ai_send_message.model` is pinned for the whole run, so a
+    /// model turn after a tool result must not silently revert to the saved
+    /// default. This exercises the multi-turn path, not just the first request.
+    #[tokio::test]
+    async fn a_run_keeps_its_model_override_for_every_tool_turn() {
+        use crate::approval::native::{NativeChoice, NativeConfirmer, NativeError, NativeRequest};
+        use crate::approval::HostContext;
+        use crate::types::approval::ApprovalDecision;
+
+        struct NeverShown;
+        impl NativeConfirmer for NeverShown {
+            fn confirm(&self, _request: &NativeRequest) -> Result<NativeChoice, NativeError> {
+                panic!("a denial must not open the native dialog");
+            }
+        }
+
+        let tool_call = serde_json::json!({
+            "message": {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "function": {
+                        "name": "exec_command",
+                        "arguments": { "command": "uptime", "purpose": "检查负载" }
+                    }
+                }]
+            },
+            "done": false
+        })
+        .to_string();
+        let tool_done = serde_json::json!({
+            "message": { "role": "assistant", "content": "" },
+            "done": true
+        })
+        .to_string();
+        let (base, server) = serve_ollama_turns_recording(
+            vec![vec![tool_call, tool_done], vec![frame("命令未执行。")]],
+            2,
+        )
+        .await;
+
+        let service = Arc::new(AiService::new());
+        let started = service.begin_run("session-1", "检查主机").expect("run");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let channel = recording_channel(Arc::clone(&events));
+
+        let approvals = Arc::new(ApprovalService::new(Arc::new(NeverShown)));
+        let database = Arc::new(Mutex::new(
+            crate::storage::open_database(std::path::Path::new(":memory:")).expect("db"),
+        ));
+        let directory = std::env::temp_dir().join(format!("sshai-ai-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&directory).expect("audit dir");
+        let audit = AuditSink {
+            database: Arc::clone(&database),
+            keys: Some(Arc::new(
+                crate::audit::AuditKeys::derive(&[7u8; 32]).expect("keys"),
+            )),
+            directory: directory.clone(),
+            app: None,
+        };
+        let tooling = ToolRuntime {
+            approvals: Arc::clone(&approvals),
+            session_connected: Arc::new(|_, _| true),
+            executor: ScriptedExecutor::ok().0,
+            audit,
+            host_id: "host-1".to_string(),
+        };
+
+        let mut input = input(Arc::clone(&service), "session-1", started, &base, channel);
+        input.tooling = Some(tooling);
+        // The override the command layer would pass down.
+        input.request.model = "pinned-model".to_string();
+        let task = tokio::spawn(run(input));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let proposal_id = loop {
+            let found = events
+                .lock()
+                .expect("events")
+                .iter()
+                .find_map(|event| match event {
+                    AiEvent::ProposalCreated { proposal, .. } => Some(proposal.proposal_id.clone()),
+                    _ => None,
+                });
+            if let Some(id) = found {
+                break id;
+            }
+            assert!(Instant::now() < deadline, "no proposal was created");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        let result = approvals
+            .decide(
+                &proposal_id,
+                ApprovalDecision::Deny,
+                &HostContext {
+                    label: "演示主机".to_string(),
+                    host: "demo.example".to_string(),
+                    port: 22,
+                    username: "demo".to_string(),
+                },
+            )
+            .await
+            .expect("deny");
+        assert_eq!(result.status, ApprovalResultStatus::Denied);
+        approvals.commit(&proposal_id);
+
+        task.await.expect("task");
+        let models = server.await.expect("server");
+        std::fs::remove_dir_all(&directory).ok();
+
+        // Two model turns happened, and both used the per-run override.
+        assert_eq!(
+            models,
+            vec!["pinned-model".to_string(), "pinned-model".to_string()]
+        );
     }
 
     #[tokio::test]

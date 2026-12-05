@@ -40,8 +40,13 @@ use crate::types::audit::{
 const HASH_VERSION: u32 = 1;
 const CHAIN_DOMAIN: &str = "sshai-audit-v1";
 const HEAD_DOMAIN: &str = "sshai-audit-head-v1";
-/// Policy snapshot recorded on every row until the policy engine lands (P2b).
-pub const POLICY_VERSION: &str = "sshai-policy-p2-1";
+/// Policy snapshot stamped into every audit row.
+///
+/// Single source of truth: [`crate::policy::POLICY_VERSION`], which the rule
+/// table bumps itself. A second copy here drifts silently and leaves a stored
+/// decision unexplainable against the rule table that produced it — which is
+/// what happened while this was a standalone placeholder (`contract.md` §10).
+pub use crate::policy::POLICY_VERSION;
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
@@ -648,6 +653,10 @@ pub fn list(connection: &Connection, query: &AuditQuery) -> Result<AuditPage, Au
         sql.push_str(" AND kind = ?");
         values.push(SqlValue::Text(enum_text(kind)?));
     }
+    if let Some(outcome) = &query.outcome {
+        sql.push_str(" AND outcome = ?");
+        values.push(SqlValue::Text(enum_text(outcome)?));
+    }
     if let Some(from) = &query.from {
         sql.push_str(" AND at >= ?");
         values.push(SqlValue::Text(from.clone()));
@@ -878,6 +887,26 @@ mod tests {
     }
 
     #[test]
+    fn every_row_stamps_the_live_policy_version() {
+        // Guards the single-source rule: the column must follow the policy
+        // engine, never a literal kept next to the insert statement.
+        let mut connection = open_in_memory().expect("db");
+        let directory = temp_dir("policy-version");
+        let keys = keys();
+        reconcile_head(&connection, &keys, &directory).expect("reconcile");
+        append(&mut connection, &keys, &directory, connection_entry("s1")).expect("append");
+
+        let stored: String = connection
+            .query_row(
+                "SELECT policy_version FROM audit_entries WHERE seq = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("policy version column");
+        assert_eq!(stored, crate::policy::POLICY_VERSION);
+    }
+
+    #[test]
     fn the_chain_is_verifiable_after_a_restart_with_the_same_keys() {
         let mut connection = open_in_memory().expect("db");
         let directory = temp_dir("restart");
@@ -1086,6 +1115,27 @@ mod tests {
         .expect("list");
         assert_eq!(filtered.entries.len(), 1);
         assert_eq!(filtered.entries[0].session_id.as_deref(), Some("s2"));
+
+        // Outcome filtering is exact (contract §5.5): every seeded row is a
+        // `connection/connected` entry, so other outcomes match nothing.
+        let connected = list(
+            &connection,
+            &AuditQuery {
+                outcome: Some(AuditOutcome::Connected),
+                ..AuditQuery::default()
+            },
+        )
+        .expect("list");
+        assert_eq!(connected.entries.len(), 3);
+        let denied = list(
+            &connection,
+            &AuditQuery {
+                outcome: Some(AuditOutcome::Denied),
+                ..AuditQuery::default()
+            },
+        )
+        .expect("list");
+        assert!(denied.entries.is_empty());
     }
 
     #[test]

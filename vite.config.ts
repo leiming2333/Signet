@@ -12,7 +12,19 @@ export default defineConfig({
     watch: {
       // `.dsh-ctx` holds handoff logs and screenshots that Windows keeps locked;
       // watching them crashed the dev server with EBUSY.
-      ignored: ["**/src-tauri/**", "**/.dsh-ctx/**"],
+      //
+      // Editors and agent tooling write files atomically through hidden
+      // `.<name>.<pid>.<uuid>.tmpdir` directories. A watcher that races one of
+      // those gets EBUSY on Windows and Vite 7 rethrows it, killing the dev
+      // server mid-session. They are transient by definition, so ignore them.
+      ignored: [
+        "**/src-tauri/**",
+        "**/.dsh-ctx/**",
+        "**/.workbuddy/**",
+        "**/*.tmpdir/**",
+        "**/.*.tmpdir/**",
+        "**/*.tmp",
+      ],
     },
   },
   envPrefix: ["VITE_", "TAURI_"],

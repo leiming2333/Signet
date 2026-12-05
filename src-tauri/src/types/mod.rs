@@ -8,3 +8,4 @@ pub mod hosts;
 pub mod sessions;
 pub mod settings;
 pub mod terminal;
+pub mod transfer;

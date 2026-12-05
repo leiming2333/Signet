@@ -34,6 +34,7 @@ use crate::types::sessions::{
 
 pub mod exec;
 pub mod session_status;
+pub mod sftp;
 pub mod terminal;
 
 use terminal::Attachment;
