@@ -15,6 +15,7 @@ Thumbs.db
 # Agent scratch space: transcript dumps, screenshots, launch helpers.
 # Not part of the product; keeps external tool history out of version control.
 .dsh-ctx
+.workbuddy/
 
 # Local secrets must never be committed (defense in depth; none exist today)
 .env
