@@ -15,6 +15,8 @@ const MOCK_FILE_SIZE = 1024 * 1024;
 type ActiveUpload = {
   info: UploadInfo;
   channel: ChannelController<UploadEvent>;
+  /** Captured at start: the session may be gone by the time the row is written. */
+  hostId: string;
   transferred: number;
   seq: number;
   cancelTick: (() => void) | null;
@@ -80,6 +82,17 @@ export function createTransfers(options: {
       transferredBytes: upload.transferred,
       error,
     });
+    // Closing audit row, mirroring the real backend: `transferred` on success,
+    // `cancelled` / `failed` otherwise. An upload never has an approval row.
+    options.audit.append({
+      kind: "fileTransfer",
+      actor: "human",
+      outcome: outcome === "completed" ? "transferred" : outcome,
+      sessionId: upload.info.sessionId,
+      hostId: upload.hostId,
+      command: `${upload.info.fileName} -> ${upload.info.remotePath}`,
+      capabilities: ["writeFile"],
+    });
     upload.channel.handle.dispose();
   }
 
@@ -138,7 +151,7 @@ export function createTransfers(options: {
         overwrite: boolean,
         progress: RuntimeChannel<UploadEvent>,
       ): Promise<UploadInfo> => {
-        options.sessions.requireConnected(sessionId);
+        const session = options.sessions.requireConnected(sessionId);
         validateRemotePath(remotePath);
         if (typeof overwrite !== "boolean") throw commandError("invalidArgument", false, { field: "overwrite" });
         // Same order as the backend: claim the session slot *before* consuming
@@ -166,6 +179,7 @@ export function createTransfers(options: {
         const upload: ActiveUpload = {
           info,
           channel,
+          hostId: session.hostId,
           transferred: 0,
           seq: 0,
           cancelTick: null,
@@ -178,7 +192,7 @@ export function createTransfers(options: {
           actor: "human",
           outcome: "started",
           sessionId,
-          hostId: options.sessions.requireConnected(sessionId).hostId,
+          hostId: session.hostId,
           command: `mock-upload.bin -> ${remotePath}`,
           capabilities: ["writeFile"],
         });

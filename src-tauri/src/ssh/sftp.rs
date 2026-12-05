@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use russh_sftp::client::SftpSession;
@@ -235,6 +235,21 @@ impl UploadRegistry {
         if let Some(upload) = self.active.get(session_id) {
             upload.cancel();
         }
+    }
+}
+
+/// Flags a session's upload while tolerating a poisoned registry.
+///
+/// Session retirement must always proceed: failing to set the flag can at worst
+/// turn a `cancelled` outcome into a later `failed`, never a false success. So a
+/// poisoned mutex is logged and ignored instead of aborting close/reconnect.
+pub fn cancel_session_upload(registry: &Mutex<UploadRegistry>, session_id: &str) {
+    match registry.lock() {
+        Ok(mut uploads) => uploads.cancel_session(session_id),
+        Err(_) => tracing::warn!(
+            session_id = %session_id,
+            "upload registry is poisoned; the session's upload could not be flagged"
+        ),
     }
 }
 
@@ -541,10 +556,7 @@ pub async fn run_upload(
 
     loop {
         if handle.is_cancelled() {
-            failure = Some((
-                UploadOutcome::Cancelled,
-                CommandError::new(ErrorCode::Cancelled, "上传已取消，远端可能留下部分文件。"),
-            ));
+            failure = Some((UploadOutcome::Cancelled, cancelled_error()));
             break;
         }
 
@@ -616,16 +628,26 @@ pub async fn run_upload(
 /// exactly one `finished` to close the transfer. A pre-check failure (refused
 /// SFTP subsystem, unresolvable `~/`) would otherwise leave the UI stuck on
 /// "uploading" with no terminal event, so this emits both.
+///
+/// `outcome` is `Cancelled` when the session was retired while the prelude was
+/// still running: a deliberate close must not be reported as an incidental
+/// failure (§5.6).
 pub fn fail_before_transfer(
     progress: Channel<UploadEvent>,
     transfer_id: &str,
     remote_path: &str,
     size_bytes: u64,
     error: CommandError,
+    outcome: UploadOutcome,
 ) {
     let mut emitter = ProgressEmitter::new(progress, transfer_id.to_string());
     let _ = emitter.started(remote_path, size_bytes);
-    emitter.finish(UploadOutcome::Failed, 0, Some(error));
+    emitter.finish(outcome, 0, Some(error));
+}
+
+/// The single cancellation error, shared by the transfer loop and the prelude.
+pub fn cancelled_error() -> CommandError {
+    CommandError::new(ErrorCode::Cancelled, "上传已取消，远端可能留下部分文件。")
 }
 
 fn elapsed_ms(started: Instant) -> u32 {
@@ -780,6 +802,20 @@ mod tests {
         registry.cancel_session("s1");
         assert!(handle.is_cancelled());
         registry.cancel_session("other");
+    }
+
+    #[test]
+    fn the_retirement_helper_flags_an_upload_under_the_real_lock() {
+        let registry = Mutex::new(UploadRegistry::new());
+        let handle = registry
+            .lock()
+            .expect("registry")
+            .begin("s1", "t1")
+            .expect("begin");
+
+        cancel_session_upload(&registry, "s1");
+
+        assert!(handle.is_cancelled());
     }
 
     #[test]
@@ -1249,6 +1285,7 @@ mod tests {
             "/remote/app.log",
             42,
             CommandError::new(ErrorCode::SftpUnavailable, "该服务器未启用 SFTP 子系统。"),
+            UploadOutcome::Failed,
         );
 
         let events = events.lock().unwrap();

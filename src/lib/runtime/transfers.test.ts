@@ -75,9 +75,9 @@ describe("mock uploads", () => {
     await vi.advanceTimersByTimeAsync(2000);
 
     const entries = (await runtime.client.commands.auditList({ kind: "fileTransfer" })).entries;
-    expect(entries.length).toBeGreaterThanOrEqual(1);
+    // One `started` row and one closing row, newest first.
+    expect(entries.map((entry) => entry.outcome)).toEqual(["transferred", "started"]);
     expect(entries.every((entry) => entry.actor === "human")).toBe(true);
-    expect(entries.some((entry) => entry.outcome === "started")).toBe(true);
     // An upload is a human action, not an AI proposal: no approval may exist.
     expect((await runtime.client.commands.auditList({ kind: "approval" })).entries).toHaveLength(0);
     expect((await runtime.client.commands.auditList({ kind: "proposal" })).entries).toHaveLength(0);
@@ -190,6 +190,12 @@ describe("mock uploads", () => {
     );
     expect(finished).toHaveLength(1);
     expect(finished[0].outcome).toBe("cancelled");
+
+    // The closing audit row records the cancellation even though the session
+    // itself has been removed: a cancelled transfer is still auditable.
+    const entries = (await runtime.client.commands.auditList({ kind: "fileTransfer" })).entries;
+    expect(entries[0].outcome).toBe("cancelled");
+    expect(entries.some((entry) => entry.outcome === "started")).toBe(true);
   });
 
   it("refuses to start without a connected session", async () => {

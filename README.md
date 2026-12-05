@@ -154,11 +154,11 @@ src/
 src-tauri/
   build.rs                tauri-build + 为测试目标补 Common Controls 清单
   src/lib.rs              Tauri builder、specta 装配、bindings 导出、AppState
-  src/error.rs            42 码闭集 CommandError
-  src/types/              契约类型（hosts/sessions/terminal/ai/approval/audit/settings）
+  src/error.rs            45 码闭集 CommandError
+  src/types/              契约类型（hosts/sessions/terminal/ai/approval/audit/settings/transfer）
   src/commands.rs         35 个契约命令的接线与校验
   src/bin/export_bindings.rs  绑定生成入口
-  src/ssh/                russh 传输层、主机密钥挑战、会话注册表、PTY 与 exec channel
+  src/ssh/                russh 传输层、主机密钥挑战、会话注册表、PTY、exec channel 与 SFTP 上传
   src/ai/                 LLM 流式客户端（Ollama NDJSON / OpenAI SSE）、对话与工具 run 循环
   src/policy/             策略引擎：分词、能力标签、风险等级、allowedDecisions、命令哈希
   src/approval/           审批状态机、范围授权、rfd 原生确认

@@ -280,25 +280,6 @@ type CommandError = {
 - `TerminalClosedEvent`：`sessionId`、`terminalId`、`reason`、`message`。`reason` 为 `remoteEof`、`userDetach`、`connectionLost`、`replaced`、`ackTimeout`、`backendError` 之一。
 - 输出通道类型是 `Channel<ArrayBuffer>`，只传原始字节。
 
-### 5.6 文件上传
-
-- `LocalFileSelection`：`localToken`、`fileName`、`sizeBytes`。`fileName` 只是选择框返回的**基名**，用于界面显示；`localToken` 是后端生成的不透明字符串，前端不得解析、拼接或跨会话复用。该类型**不含**本地绝对路径，也不含任何文件内容。
-- `UploadInfo`：`transferId`、`sessionId`、`remotePath`、`fileName`、`sizeBytes`、`startedAt`。`remotePath` 是后端规范化后的远端路径（仅用于展示）。
-- `UploadOutcome`：`completed`、`cancelled`、`failed` 三选一。
-- `UploadEvent`：带 `transferId`、`seq`、`at` 的判别联合，`type` 为 `started`、`progress`、`finished`。
-  - `started`：`remotePath`、`sizeBytes`。每个上传的第一条，`seq` 从 1 开始。
-  - `progress`：`transferredBytes`。单调不减的累计值，不按块回放。
-  - `finished`：`outcome`、`transferredBytes`、`error`（失败时的 `CommandError`，其余为 `null`）。每个上传最后一条，必须且只能出现一次。
-
-规则：
-
-- 上传绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的全部上传，并以 `finished(cancelled)` 收尾。旧会话的 `transferId` 不可复用。
-- 一个会话同一时间最多一个上传；第二个并发请求返回 `transferBusy`，不排队。
-- 进度事件的 `seq` 在同一 `transferId` 内连续递增；`finished` 之后不再发送该传输的事件。
-- 进度通道只传字节计数与结果，不传文件内容、本地路径或远端主机凭据。
-- 远端已存在目标且 `overwrite` 为 `false` 时返回 `conflict`，不创建、不截断。
-- 取消与失败都可能留下远端半成品文件；后端**不自动删除**它（删除是另一个能力，见 §11）。界面必须明确告知这一点。
-
 ### 5.4 AI 与审批
 
 - `RiskAssessment`：后端算出的风险。含 `level`、`capabilities`、`summary`、`impact`、`rollback`、`reasons`、`requiresApproval`、`allowedDecisions`、`policyVersion`。前端只展示，不重算。
@@ -320,6 +301,25 @@ type CommandError = {
 - `LlmSettingsInput`：`provider`、`baseUrl`、`model`，不含 API Key。
 - `LlmTestResult`：模型连通性自检结果。`latencyMs` 是一次最小请求的往返耗时（毫秒）；`replyPreview` 是模型回复经后端脱敏后的预览，最多 200 字节，不含提示词、地址或密钥。
 - `LlmModelCatalog`（v1.5）：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端应回退到自由输入而不是声称「没有模型」）。查询只使用已保存配置，不接收前端传入的地址或密钥。
+
+### 5.6 文件上传
+
+- `LocalFileSelection`：`localToken`、`fileName`、`sizeBytes`。`fileName` 只是选择框返回的**基名**，用于界面显示；`localToken` 是后端生成的不透明字符串，前端不得解析、拼接或跨会话复用。该类型**不含**本地绝对路径，也不含任何文件内容。
+- `UploadInfo`：`transferId`、`sessionId`、`remotePath`、`fileName`、`sizeBytes`、`startedAt`。`remotePath` 是提交时接受的路径，可能仍带 `~/` 前缀；`started` 事件携带服务器解析后的规范化路径。
+- `UploadOutcome`：`completed`、`cancelled`、`failed` 三选一。
+- `UploadEvent`：带 `transferId`、`seq`、`at` 的判别联合，`type` 为 `started`、`progress`、`finished`。
+  - `started`：`remotePath`、`sizeBytes`。每个上传的第一条，`seq` 从 1 开始；`remotePath` 已按服务器家目录解析。
+  - `progress`：`transferredBytes`。单调不减的累计值，不按块回放。
+  - `finished`：`outcome`、`transferredBytes`、`error`（失败时的 `CommandError`，其余为 `null`）。每个上传最后一条，必须且只能出现一次。
+
+规则：
+
+- 上传绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的全部上传，并以 `finished(cancelled)` 收尾；如果传输在取消生效前已经失败，则以实际失败结果收尾。旧会话的 `transferId` 不可复用。
+- 一个会话同一时间最多一个上传；第二个并发请求返回 `transferBusy`，不排队。
+- 进度事件的 `seq` 在同一 `transferId` 内连续递增；`finished` 之后不再发送该传输的事件。
+- 进度通道只传字节计数与结果，不传文件内容、本地路径或远端主机凭据。
+- 远端已存在目标且 `overwrite` 为 `false` 时返回 `conflict`，不创建、不截断。
+- 取消与失败都可能留下远端半成品文件；后端**不自动删除**它（删除是另一个能力，见 §11）。界面必须明确告知这一点。
 
 ## 6. 命令
 
@@ -1052,7 +1052,7 @@ PRD §4.2 把 SFTP 列为非目标，README 也一直写「SFTP（下一步）�
 - **契约**：语义变化写进 §6.2（`hosts_pick_key_file`）与 §6.7（`transfer_pick_local_file`）。没有新增命令、事件、错误码或类型，`export_bindings` 无 diff。
 - **前端**：`HostFormDialog` 原本已捕获异常并提示「文件选择框没有打开，请手动填写路径」；上传面板的 `useTransfer` 在失败回退到 `idle` 而不是伪装的 `ready`。
 
-验证：`cargo test --lib` 224 项（新增 `classify_pick_result` 的「选中路径」「真实取消不算错」「立即关闭判为不可用」三项）、`pnpm test` 25 文件 / 161 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` 哈希不变。
+验证（当时）：`cargo test --lib` 224 项（新增 `classify_pick_result` 的「选中路径」「真实取消不算错」「立即关闭判为不可用」三项）、`pnpm test` 25 文件 / 161 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check` 全部通过；`export_bindings` 哈希不变。后续条目新增测试后的总数见 §14.26。
 
 未完成/风险：`MIN_DIALOG_INTERACTION`（150 ms）是经验阈值——理论上一个极快的人工取消可能被误报成 `unavailable`，代价只是多一条错误提示，不会伪造选中结果；真机 Windows 桌面上的弹框行为仍需人工复验（本仓库当前无法在 CI 中启动真实窗口）；macOS/Linux 后端未受影响，也未在本机验证。
 
@@ -1076,3 +1076,14 @@ PRD §4.2 把 SFTP 列为非目标，README 也一直写「SFTP（下一步）�
 - **保留的失败关闭**：`ai_send_message` 仍用严格解析 `llm_request_config`，run 没有可用模型时照旧在发请求前失败，不会因为这次拆分而放宽；baseUrl 不合法、OpenAI 兼容缺 API Key 三种命令一律失败关闭。
 - **契约**：没有新增 command、event、错误码或字段；语义澄清写进 §6.6 两条与 §14.17 的补注。`export_bindings` 无 diff。
 - **回归测试**：`a_probe_can_validate_a_candidate_before_any_model_is_saved`、`a_probe_without_a_candidate_falls_back_to_the_saved_model`、`a_run_still_requires_a_saved_model` 分别锁定「候选优先」「回落默认」「run 不放宽」。
+
+### 14.26 会话退役时未取消上传（2026-12-06）
+
+P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的上传」，但真实后端的 `UploadRegistry::cancel_session` 只在测试和 mock 中调用：`session_close`、`session_reconnect`、`session_connect` 替换旧会话、`hosts_delete` 清理旧会话、`mark_disconnected` 都直接把会话从注册表移除。结果上传任务会继续写，直到失败或完成；前端可能收到 `failed` 而不是 `cancelled`，旧上传还会占着该会话唯一的传输槽。
+
+- **修复**：新增 `sftp::cancel_session_upload`，在上述五条退役路径（主机删除按被移除的每个 session 循环）先置取消标志，再关闭 PTY / 移除会话。`spawn_upload` 的 prelude（打开 SFTP、解析 `~/`）也检查该标志：会话在子系统打开期间被退役时，`finished` 报 `cancelled`，不把主动关闭误报成传输失败。注册表锁中毒只记录警告，不阻断会话关闭。
+- **测试侧**：`the_retirement_helper_flags_an_upload_under_the_real_lock` 锁定真实 `Mutex<UploadRegistry>` 路径；mock 上传结束时补写 `transferred` / `cancelled` / `failed` 审计行，与真实后端一致，并断言会话关闭后审计仍有 `cancelled` 收尾。
+- **契约**：语义不变，§5.6 只补充「取消生效前已失败则以实际结果收尾」的竞态说明；没有新增命令、事件、错误码或字段，`export_bindings` 无 diff。
+- **未覆盖**：命令级接线（`session_close` 等）仍无法在无 Tauri `State` 的单元测试中构造，靠代码审查与 mock 生命周期测试；真实 SSH 主机上的关闭 / 重连 / 断线行为仍需桌面验收。
+
+验证：`cargo test --lib` 229 项、`pnpm test` 25 文件 / 166 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`。

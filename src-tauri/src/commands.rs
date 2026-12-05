@@ -302,9 +302,10 @@ pub async fn hosts_delete(host_id: String, state: State<'_, AppState>) -> Result
             sessions.drop_challenges_for_host(&host_id);
             sessions.remove_sessions_for_host(&host_id)
         };
-        // Deleting the host removes its sessions, so their conversations,
-        // pending proposals and scope grants go too.
+        // Deleting the host removes its sessions, so their in-flight uploads,
+        // conversations, pending proposals and scope grants go too.
         for session_id in removed {
+            crate::ssh::sftp::cancel_session_upload(&state.uploads, &session_id);
             state.ai.drop_session(&session_id);
             state.approvals.clear_session(&session_id);
         }
@@ -801,6 +802,10 @@ pub async fn session_connect(
         if session_state == SessionState::Connected {
             return Ok(SessionConnectResult::Connected { session: info });
         }
+        // A stale entry can still own an upload task. Flag it before the session
+        // is removed so the task reports `cancelled`, not a delayed failure
+        // (§5.6). The replacement session gets a new id, so no slot is reused.
+        crate::ssh::sftp::cancel_session_upload(&state.uploads, &info.session_id);
         crate::ssh::terminal::close_terminal_for_session(
             &state.app,
             &info.session_id,
@@ -965,6 +970,11 @@ pub async fn session_close(
     session_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), CommandError> {
+    // An upload cannot outlive its session: flag it before the transport entry
+    // disappears so the task reports `finished(cancelled)` at the next chunk
+    // boundary (§5.6). This also releases the one-upload slot once it stops.
+    crate::ssh::sftp::cancel_session_upload(&state.uploads, &session_id);
+
     // Retire the PTY first so its reader task stops before the transport drops,
     // and the user gets one `terminal-closed` with the real reason.
     crate::ssh::terminal::close_terminal_for_session(
@@ -1049,6 +1059,11 @@ pub async fn session_reconnect(
     };
 
     let _slot = ConnectSlot::claim(state.inner(), &host_id)?;
+
+    // The old session is about to be replaced, so its upload must stop as
+    // `cancelled` instead of writing to a transport the user can no longer see
+    // (§5.6). Flag it before the PTY/transport teardown.
+    crate::ssh::sftp::cancel_session_upload(&state.uploads, &session_id);
 
     // Retire the old session and its PTY before touching the network.
     crate::ssh::session_status::emit(
@@ -1596,18 +1611,39 @@ fn spawn_upload(
         }
         .await;
 
-        let result = match prelude {
+        let result: Result<
+            crate::ssh::sftp::UploadReport,
+            (crate::types::transfer::UploadOutcome, CommandError),
+        > = match prelude {
             Err(error) => {
-                if let Some(channel) = progress.take() {
-                    crate::ssh::sftp::fail_before_transfer(
-                        channel,
-                        &transfer_id,
-                        &info.remote_path,
-                        info.size_bytes,
-                        error.clone(),
-                    );
+                // A session retired while the prelude was opening SFTP must still
+                // close as `cancelled`, not as an incidental failure (§5.6).
+                if handle.is_cancelled() {
+                    let error = crate::ssh::sftp::cancelled_error();
+                    if let Some(channel) = progress.take() {
+                        crate::ssh::sftp::fail_before_transfer(
+                            channel,
+                            &transfer_id,
+                            &info.remote_path,
+                            info.size_bytes,
+                            error.clone(),
+                            UploadOutcome::Cancelled,
+                        );
+                    }
+                    Err((UploadOutcome::Cancelled, error))
+                } else {
+                    if let Some(channel) = progress.take() {
+                        crate::ssh::sftp::fail_before_transfer(
+                            channel,
+                            &transfer_id,
+                            &info.remote_path,
+                            info.size_bytes,
+                            error.clone(),
+                            UploadOutcome::Failed,
+                        );
+                    }
+                    Err((UploadOutcome::Failed, error))
                 }
-                Err(error)
             }
             Ok((sftp, remote)) => {
                 let report = crate::ssh::sftp::run_upload(
@@ -1643,13 +1679,20 @@ fn spawn_upload(
                     report.error,
                 )
             }
-            Err(error) => (
-                crate::ssh::sftp::describe(&info),
-                crate::types::audit::AuditOutcome::Failed,
-                None,
-                None,
-                Some(error),
-            ),
+            Err((transfer_outcome, error)) => {
+                let outcome = match transfer_outcome {
+                    UploadOutcome::Completed => crate::types::audit::AuditOutcome::Transferred,
+                    UploadOutcome::Cancelled => crate::types::audit::AuditOutcome::Cancelled,
+                    UploadOutcome::Failed => crate::types::audit::AuditOutcome::Failed,
+                };
+                (
+                    crate::ssh::sftp::describe(&info),
+                    outcome,
+                    None,
+                    None,
+                    Some(error),
+                )
+            }
         };
 
         record_transfer(
