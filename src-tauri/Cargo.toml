@@ -40,7 +40,7 @@ zeroize = "1.9.2"
 # HKDF key derivation, master key in the OS keychain.
 aes-gcm = "0.10"
 base64 = "0.22"
-hkdf = "0.12"
+hkdf = "0.13"
 hmac = "0.12"
 keyring = "4"
 regex = "1"
