@@ -1,0 +1,61 @@
+name: 功能建议
+description: 提出新功能或行为改进
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先确认：[PRD.md](../blob/master/PRD.md) §4.2 的非目标清单里没有它。
+
+        以下方向**不会被接受**，请不用提：
+        - 任何形式的前端命令执行（含「预览执行」「只读执行」）
+        - 「全部自动批准」「关闭审批」「信任所有命令」类设置
+        - 让前端缓存「已批准」状态以复用授权
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 描述真实场景，不要只写解决方案。
+      placeholder: 我在排查线上故障时……
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议的方案
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+    validations:
+      required: false
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: 涉及哪一层
+      multiple: true
+      options:
+        - 前端 UI
+        - Rust 后端
+        - IPC 契约（需要改 contract.md）
+        - 审计 / 策略
+        - 文档
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: 安全影响
+      description: |
+        这个改动是否触及审批、凭据、审计、CSP 或主机密钥校验？
+        如果有，请说明为什么不削弱现有安全边界。
+    validations:
+      required: true

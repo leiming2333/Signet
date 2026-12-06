@@ -1,0 +1,55 @@
+version: 2
+updates:
+  # 前端依赖：npm 生态
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      react:
+        patterns:
+          - react
+          - react-dom
+          - "@types/react"
+          - "@types/react-dom"
+      testing:
+        patterns:
+          - vitest
+          - jsdom
+          - "@testing-library/*"
+      build:
+        patterns:
+          - vite
+          - "@vitejs/*"
+          - typescript
+          - "@types/node"
+    commit-message:
+      prefix: "chore(deps)"
+
+  # Rust 依赖：审批、审计与 SSH 传输是对版本敏感的路径，单周处理
+  - package-ecosystem: cargo
+    directory: /src-tauri
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "chore(deps)"
+    ignore:
+      # 这些是精确锁定版本（见 Cargo.toml），升级需人工验证契约生成是否兼容，
+      # 不能让自动 PR 直接改动。
+      - dependency-name: tauri-specta
+      - dependency-name: specta
+      - dependency-name: specta-typescript
+      - dependency-name: specta-serde
+      # russh / russh-sftp 共享同一连接，版本必须匹配。
+      - dependency-name: russh
+      - dependency-name: russh-sftp
+
+  # GitHub Actions
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "chore(ci)"

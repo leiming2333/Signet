@@ -1,0 +1,18 @@
+# CODEOWNERS
+#
+# 单人维护时的占位：OWNER 请替换为实际的 GitHub 用户名或组织。
+# 涉及安全语义的路径单独列出，方便后续增加评审人。
+
+*                                   @OWNER
+
+# 安全关键路径：审批、策略、审计、凭据、密钥派生
+/src-tauri/src/approval/            @OWNER
+/src-tauri/src/policy/              @OWNER
+/src-tauri/src/audit/               @OWNER
+/src-tauri/src/credentials/         @OWNER
+/src-tauri/src/migration.rs         @OWNER
+
+# 表单与协议面：改动需要契约先行
+/contract.md                        @OWNER
+/src/bindings.ts                    @OWNER
+/src-tauri/tauri.conf.json          @OWNER

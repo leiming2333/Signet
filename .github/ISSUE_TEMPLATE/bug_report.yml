@@ -1,0 +1,98 @@
+name: Bug 报告
+description: 报告一个可复现的缺陷
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全漏洞**不要**用这个模板，请按 [SECURITY.md](../blob/master/SECURITY.md) 走私密上报。
+
+  - type: input
+    id: version
+    attributes:
+      label: Signet 版本
+      description: 取自 package.json 或 tauri.conf.json 的 version
+      placeholder: 0.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统与版本
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 运行模式
+      options:
+        - mock（默认）
+        - real（VITE_BACKEND_MODE=real）
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关页面
+      multiple: true
+      options:
+        - 主机页
+        - 工作区 · 终端
+        - 工作区 · AI 对话
+        - 工作区 · 审批
+        - 工作区 · 文件传输
+        - 审计页
+        - 设置页
+        - 安装 / 启动 / 迁移
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 新增主机 ...
+        2. 点击连接 ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+    validations:
+      required: true
+
+  - type: input
+    id: reproducible
+    attributes:
+      label: 是否可稳定复现
+      placeholder: 每次都能 / 偶发（约 3 次中 1 次）
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志与截图
+      description: |
+        启动失败的信息在 %LOCALAPPDATA%\com.signet.app\startup.log。
+        提交前请删除密码、私钥口令、API Key、真实主机地址与终端原文。
+        如果怀疑内容敏感，只描述现象，不要贴原文。
+      render: text
+    validations:
+      required: false

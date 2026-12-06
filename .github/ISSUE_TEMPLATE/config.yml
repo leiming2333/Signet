@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞（私密上报）
+    url: https://github.com/OWNER/signet/security/advisories/new
+    about: 不要在公开 Issue 里披露漏洞细节。请使用 GitHub Security Advisories 私下上报，详见 SECURITY.md。
+  - name: 使用与开发问题
+    url: https://github.com/OWNER/signet/blob/master/CONTRIBUTING.md
+    about: 环境准备、构建命令与贡献流程都在 CONTRIBUTING.md 里，先读一遍再提问。
