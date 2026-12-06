@@ -1082,8 +1082,8 @@ PRD §4.2 把 SFTP 列为非目标，README 也一直写「SFTP（下一步）�
 P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的上传」，但真实后端的 `UploadRegistry::cancel_session` 只在测试和 mock 中调用：`session_close`、`session_reconnect`、`session_connect` 替换旧会话、`hosts_delete` 清理旧会话、`mark_disconnected` 都直接把会话从注册表移除。结果上传任务会继续写，直到失败或完成；前端可能收到 `failed` 而不是 `cancelled`，旧上传还会占着该会话唯一的传输槽。
 
 - **修复**：新增 `sftp::cancel_session_upload`，在上述五条退役路径（主机删除按被移除的每个 session 循环）先置取消标志，再关闭 PTY / 移除会话。`spawn_upload` 的 prelude（打开 SFTP、解析 `~/`）也检查该标志：会话在子系统打开期间被退役时，`finished` 报 `cancelled`，不把主动关闭误报成传输失败。注册表锁中毒只记录警告，不阻断会话关闭。
-- **测试侧**：`the_retirement_helper_flags_an_upload_under_the_real_lock` 锁定真实 `Mutex<UploadRegistry>` 路径；mock 上传结束时补写 `transferred` / `cancelled` / `failed` 审计行，与真实后端一致，并断言会话关闭后审计仍有 `cancelled` 收尾。
+- **测试侧**：`the_retirement_helper_flags_an_upload_under_the_real_lock` 锁定真实 `Mutex<UploadRegistry>` 路径；新增两条走**真实 SSH 传输**的测试——`a_real_transport_upload_writes_bytes_through_the_sftp_subsystem` 覆盖 `open_subsystem`（会话通道 + `sftp` 子系统 + 字节流），`retiring_a_session_cancels_a_live_upload_over_a_real_transport` 在真实传输上传到一半时通过 `cancel_session_upload` 置标志，断言唯一 `finished(cancelled)` 且远端只留下与进度一致的半成品。mock 上传结束时补写 `transferred` / `cancelled` / `failed` 审计行，与真实后端一致，并断言会话关闭后审计仍有 `cancelled` 收尾。
 - **契约**：语义不变，§5.6 只补充「取消生效前已失败则以实际结果收尾」的竞态说明；没有新增命令、事件、错误码或字段，`export_bindings` 无 diff。
-- **未覆盖**：命令级接线（`session_close` 等）仍无法在无 Tauri `State` 的单元测试中构造，靠代码审查与 mock 生命周期测试；真实 SSH 主机上的关闭 / 重连 / 断线行为仍需桌面验收。
+- **未覆盖**：命令级接线（`session_close` 等）仍无法在无 Tauri `State` 的单元测试中构造，靠代码审查与 mock 生命周期测试；真实 SSH 主机与桌面端的关闭 / 重连 / 断线行为仍需人工验收。
 
-验证：`cargo test --lib` 229 项、`pnpm test` 25 文件 / 166 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`。
+验证：`cargo test --lib` 231 项、`pnpm test` 25 文件 / 166 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`。

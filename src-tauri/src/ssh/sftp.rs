@@ -1016,6 +1016,134 @@ mod tests {
         (session, files)
     }
 
+    // --- real SSH transport --------------------------------------------------
+
+    type MemoryFiles = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+    use crate::types::hosts::AuthKind;
+    use russh::keys::{Algorithm, PrivateKey};
+    use russh::server::Msg;
+
+    /// Serves [`MemorySftp`] on the `sftp` subsystem of a real SSH channel.
+    ///
+    /// The memory-only helper above exercises the SFTP protocol directly. This
+    /// server adds the part that only exists on a live connection: opening a
+    /// session channel, accepting the `sftp` subsystem and handing its byte
+    /// stream to the protocol server.
+    struct SftpChannelServer {
+        files: MemoryFiles,
+        channel: Option<russh::Channel<Msg>>,
+    }
+
+    impl russh::server::Handler for SftpChannelServer {
+        type Error = russh::Error;
+
+        async fn auth_password(
+            &mut self,
+            _user: &str,
+            _password: &str,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            Ok(russh::server::Auth::Accept)
+        }
+
+        async fn channel_open_session(
+            &mut self,
+            channel: russh::Channel<Msg>,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            reply.accept().await;
+            self.channel = Some(channel);
+            Ok(())
+        }
+
+        async fn subsystem_request(
+            &mut self,
+            channel: russh::ChannelId,
+            name: &str,
+            session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            if name != "sftp" {
+                let _ = session.channel_failure(channel);
+                return Ok(());
+            }
+            let _ = session.channel_success(channel);
+            if let Some(channel) = self.channel.take() {
+                let files = Arc::clone(&self.files);
+                tokio::spawn(async move {
+                    russh_sftp::server::run(
+                        channel.into_stream(),
+                        MemorySftp {
+                            files,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                });
+            }
+            Ok(())
+        }
+    }
+
+    async fn start_sftp_ssh_server() -> (u16, MemoryFiles) {
+        let files: MemoryFiles = Arc::new(Mutex::new(HashMap::new()));
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("host key");
+        let config = Arc::new(russh::server::Config {
+            keys: vec![key],
+            auth_rejection_time: Duration::from_millis(10),
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("address").port();
+        let server_files = Arc::clone(&files);
+        tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let config = Arc::clone(&config);
+                let handler = SftpChannelServer {
+                    files: Arc::clone(&server_files),
+                    channel: None,
+                };
+                tokio::spawn(async move {
+                    if let Err(error) = russh::server::run_stream(config, socket, handler).await {
+                        eprintln!("test sftp server stream failed: {error:?}");
+                    }
+                });
+            }
+        });
+        (port, files)
+    }
+
+    /// Connects a real client and opens the SFTP subsystem on it.
+    async fn real_sftp_over_ssh() -> (
+        SftpSession,
+        MemoryFiles,
+        russh::client::Handle<crate::ssh::ClientHandler>,
+    ) {
+        let (port, files) = start_sftp_ssh_server().await;
+        let crate::ssh::ProbeResult::KeyObserved(key) = crate::ssh::probe("127.0.0.1", port).await
+        else {
+            panic!("probe did not observe a host key");
+        };
+        let (handle, _fingerprint) = crate::ssh::connect_authenticated(
+            "127.0.0.1",
+            port,
+            "tester",
+            AuthKind::Password,
+            None,
+            Some("secret"),
+            Some(&key.fingerprint_sha256),
+        )
+        .await
+        .expect("connect");
+        let sftp = open_subsystem(&handle).await.expect("open sftp subsystem");
+        (sftp, files, handle)
+    }
+
     fn recording_channel(events: Arc<Mutex<Vec<UploadEvent>>>) -> Channel<UploadEvent> {
         Channel::new(move |body: InvokeResponseBody| {
             let event: UploadEvent = match body {
@@ -1309,5 +1437,137 @@ mod tests {
             }
             other => panic!("expected finished, got {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_real_transport_upload_writes_bytes_through_the_sftp_subsystem() {
+        let (sftp, files, _connection) = real_sftp_over_ssh().await;
+        let content = b"uploaded over a real ssh channel".to_vec();
+        let (path, expected) = temp_source("over-ssh.bin", &content);
+        let picked = PickedFile {
+            path,
+            file_name: "over-ssh.bin".into(),
+            size_bytes: expected.len() as u64,
+            expires_at_ms: crate::ssh::now_millis() + 60_000,
+        };
+        let mut registry = UploadRegistry::new();
+        let handle = handle_for(&mut registry, "s1", "t1");
+        let events = Arc::new(Mutex::new(Vec::new()));
+
+        let report = run_upload(
+            &sftp,
+            &picked,
+            "/remote/over-ssh.bin",
+            false,
+            recording_channel(Arc::clone(&events)),
+            "t1",
+            &handle,
+        )
+        .await;
+
+        assert_eq!(report.outcome, UploadOutcome::Completed);
+        assert_eq!(
+            files
+                .lock()
+                .unwrap()
+                .get("/remote/over-ssh.bin")
+                .map(Vec::as_slice),
+            Some(expected.as_slice()),
+            "the whole file must arrive through the subsystem"
+        );
+        let events = events.lock().unwrap();
+        assert!(matches!(
+            events.last(),
+            Some(UploadEvent::Finished {
+                outcome: UploadOutcome::Completed,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn retiring_a_session_cancels_a_live_upload_over_a_real_transport() {
+        let (sftp, files, _connection) = real_sftp_over_ssh().await;
+        // Larger than one progress threshold so cancellation happens mid-file.
+        let content = vec![0xA5u8; 4 * 1024 * 1024];
+        let (path, expected) = temp_source("cancel-over-ssh.bin", &content);
+        let picked = PickedFile {
+            path,
+            file_name: "cancel-over-ssh.bin".into(),
+            size_bytes: expected.len() as u64,
+            expires_at_ms: crate::ssh::now_millis() + 60_000,
+        };
+
+        let registry = Arc::new(Mutex::new(UploadRegistry::new()));
+        let handle = registry.lock().unwrap().begin("s1", "t1").expect("slot");
+
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let cancelled_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let registry_for_channel = Arc::clone(&registry);
+        let events_for_channel = Arc::clone(&events);
+        let cancel_once = Arc::clone(&cancelled_once);
+        let channel = Channel::new(move |body: InvokeResponseBody| {
+            let event: UploadEvent = match body {
+                InvokeResponseBody::Json(text) => serde_json::from_str(&text).expect("event json"),
+                InvokeResponseBody::Raw(_) => panic!("upload events must be JSON"),
+            };
+            // Mirror `session_close` / `session_reconnect`: flag the upload as
+            // soon as progress proves it is live, then let the loop stop at the
+            // next chunk boundary.
+            if matches!(event, UploadEvent::Progress { .. })
+                && !cancel_once.swap(true, Ordering::AcqRel)
+            {
+                cancel_session_upload(&registry_for_channel, "s1");
+            }
+            events_for_channel.lock().expect("events").push(event);
+            Ok(())
+        });
+
+        let report = run_upload(
+            &sftp,
+            &picked,
+            "/remote/cancel-over-ssh.bin",
+            false,
+            channel,
+            "t1",
+            &handle,
+        )
+        .await;
+
+        assert_eq!(report.outcome, UploadOutcome::Cancelled);
+        assert_eq!(
+            report.error.as_ref().map(|error| error.code),
+            Some(ErrorCode::Cancelled)
+        );
+        assert!(
+            report.transferred_bytes < expected.len() as u64,
+            "cancellation must stop before the whole file is written"
+        );
+        // Writes are awaited chunk by chunk, so the partial file matches the
+        // reported progress instead of trailing behind.
+        assert_eq!(
+            files
+                .lock()
+                .unwrap()
+                .get("/remote/cancel-over-ssh.bin")
+                .map(Vec::len),
+            Some(report.transferred_bytes as usize)
+        );
+        let events = events.lock().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, UploadEvent::Finished { .. }))
+                .count(),
+            1,
+            "exactly one terminal event"
+        );
+        assert!(matches!(
+            events.last(),
+            Some(UploadEvent::Finished {
+                outcome: UploadOutcome::Cancelled,
+                ..
+            })
+        ));
     }
 }
