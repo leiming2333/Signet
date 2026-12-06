@@ -1,15 +1,27 @@
-# SSHAI IPC 契约 v1.7
+# Signet IPC 契约 v1.8
+
+[English](contract.en.md)
 
 - 状态：目标契约，Phase 0 基线
-- 契约版本：v1.7（对 v1 的兼容修订；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道）
-- 日期：2026-12-05
-- 适用版本：SSHAI 0.1.x
+- 契约版本：v1.8（对 v1 的兼容修订；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道，v1.8 新增 SFTP 目录浏览与下载命令）
+- 日期：2026-12-06
+- 适用版本：Signet 0.2.x
 - 权威来源：`src-tauri` 中的 Rust 类型、命令实现和 tauri-specta 导出结果
 - 前端入口：`src/bindings.ts`
 
-这版契约描述目标行为。Rust 侧已注册并交付本契约全部 35 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
+这版契约描述目标行为。Rust 侧已注册并交付本契约全部 39 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传/浏览/下载、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
 
 ### 变更记录
+
+**v1.9（2026-12-06，产品改名，未修改任何命令、入参、返回、事件或错误码）**
+
+产品从 `SSHAI` 更名为 **Signet**，包标识（Tauri identifier）从 `com.sshai.app` 改为 `com.signet.app`。这改的是**地址**，不是协议。
+
+- 应用数据目录随 identifier 变为 `%APPDATA%\com.signet.app`，数据库文件从 `sshai.db` 改名为 `signet.db`；`audit.head` 文件名不变。
+- 系统钥匙串服务名变为 `com.signet.app`，账户名不变（`audit-master-v1` / `llm-api-key-v1` / `host-credential-v1-{hostId}`）。
+- 启动时执行一次性迁移（`src-tauri/src/migration.rs`）：**复制**旧目录的 `sshai.db` 与 `audit.head`，并把旧服务名下的钥匙串条目复制到新服务名下。旧数据与旧条目**一律保留不删**，失败时可回退到旧版本。
+- 数据库迁移失败会中止启动（不允许在空库上继续，否则表现为数据丢失）；钥匙串迁移失败只报告，审计随之失败关闭。
+- **以下内容冻结，改名不得触碰**，否则已有审计链立即无法校验：HKDF `info`（`sshai-audit-chain-v1` / `sshai-audit-command-v1`）、哈希链域分隔符（`sshai-audit-v1`）、锚点 HMAC 域分隔符（`sshai-audit-head-v1`）、`POLICY_VERSION`（`sshai-policy-p2b-1`）。它们是**磁盘格式的一部分**，不是品牌。
 
 **v1.1（2026-11-25，兼容修订，未修改既有命令名、入参名或错误码集合）**
 
@@ -76,6 +88,19 @@
 
 **为什么默认不覆盖**：远端已存在同名文件时默认返回 `conflict`，必须由用户显式勾选「覆盖」才会截断写入。这是防止「点错目录把线上配置清空」的最低要求。
 
+**v1.8（2026-12-06，兼容修订。新增 4 个命令、1 个通道和 7 个类型，未修改既有命令名、事件名、错误码集合或已有类型字段）**
+
+1. §6.1 新增 `remote_list_dir`（`sessionId`、`path`）、`transfer_pick_save_path`（`suggestedName`）、`download_start`（`sessionId`、`remotePath`、`saveToken`、`progress` 通道）和 `download_cancel`（`transferId`）。命令数 35 → 39。
+2. §5.6 新增 `RemoteDirEntry`、`RemoteDirListing`、`RemoteEntryKind`、`LocalSaveSelection`、`DownloadInfo`、`DownloadEvent`、`DownloadOutcome` 类型；§8.3 增加下载进度通道语义。
+3. 不新增错误码：目录不存在、无权限或不是目录统一走 `remotePathDenied`；下载与上传共用一个会话传输槽，冲突仍返回 `transferBusy`。
+4. §10.1 的文件传输审计同时覆盖下载；命令文本方向不同，其余字段与上传一致。
+
+**为什么下载也要令牌**：保存对话框返回的本地路径同样只留在 Rust 侧。若 `download_start` 直接接收本地路径，被控制的 webview 就能把远端文件写到本机任意位置（覆盖配置、启动目录等）。令牌由后端在原生保存框关闭后生成，前端只能把它交回给同一个会话的一次下载。
+
+**为什么写入临时文件**：下载失败或取消时直接截断目标文件会破坏用户已有文件。后端先写同目录的隐藏临时文件，成功后再替换目标；取消或失败删除临时文件，目标文件保持原样。保存框已经替用户完成了「是否覆盖」的确认，后端不再弹第二个框。
+
+**为什么目录浏览不产生审批或审计**：浏览是人手动发起的只读动作，性质等同在终端里执行 `ls`，不经过 AI 工具循环，也不产生 `CommandProposal`。它不返回文件内容，只返回名称、类型、大小与修改时间。
+
 ## 1. 契约地位与变更规则
 
 1. Rust 类型和命令实现是唯一权威。`contract.md` 说明语义，`src/bindings.ts` 说明 TypeScript 形状。
@@ -113,7 +138,7 @@
 
 ### 2.3 不在范围内
 
-- 操作系统或 SSHAI 二进制被攻破
+- 操作系统或 Signet 二进制被攻破
 - 能读取当前用户钥匙串的本地攻击者
 - 物理访问、内存抓取、侧信道
 - SSH 协议本身的密码学缺陷
@@ -200,8 +225,8 @@ type CommandError = {
 | `ptyUnavailable` | 远端拒绝分配 PTY | 否 | 提示服务器限制 |
 | `hostInUse` | 主机仍有活动会话，不能删除 | 否 | 先断开再删除 |
 | `sftpUnavailable` | 远端拒绝 SFTP 子系统 | 否 | 提示该主机不支持文件传输 |
-| `remotePathDenied` | 远端拒绝写入该路径（权限或不存在） | 否 | 检查远端目录权限与路径 |
-| `transferBusy` | 该会话已有进行中的上传 | 是 | 等待当前传输结束或先取消 |
+| `remotePathDenied` | 远端拒绝访问该路径（权限、不存在或类型不符） | 否 | 检查远端目录权限与路径 |
+| `transferBusy` | 该会话已有进行中的文件传输（上传或下载） | 是 | 等待当前传输结束或先取消 |
 
 ### 4.3 审批与策略
 
@@ -271,7 +296,7 @@ type CommandError = {
 - 挑战 120 秒过期，单次使用。`trustAndSave` 只对 `unknown` 有效。
 - 挑战必须钉死首次观察到的 `fingerprintSha256`：`session_resolve_host_key` 重新连接时只接受该指纹，握手期间换成另一把密钥一律按 `hostKeyChanged` 拒绝。任何来自前端的“信任所有主机”开关都不允许存在。
 - known_hosts 的权威存储是应用数据库（`known_hosts` 表，按 `host`、`port`、`keyType` 建唯一约束），`HostSummary.knownHostFingerprint` 由它派生。`trustAndSave` 成功后 best-effort 同步到用户 `~/.ssh/known_hosts`，同步失败只记录警告，不影响信任结果。
-- 代价：在其它客户端已信任的主机，首次在 SSHAI 连接时仍会要求一次确认。导入现有 `known_hosts` 不在 MVP 范围内。
+- 代价：在其它客户端已信任的主机，首次在 Signet 连接时仍会要求一次确认。导入现有 `known_hosts` 不在 MVP 范围内。
 - `session_reconnect` 创建新的 `sessionId`，旧会话立即失效，旧审批范围、待决提议、终端 attachment 全部作废。
 
 ### 5.3 终端
@@ -302,7 +327,7 @@ type CommandError = {
 - `LlmTestResult`：模型连通性自检结果。`latencyMs` 是一次最小请求的往返耗时（毫秒）；`replyPreview` 是模型回复经后端脱敏后的预览，最多 200 字节，不含提示词、地址或密钥。
 - `LlmModelCatalog`（v1.5）：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端应回退到自由输入而不是声称「没有模型」）。查询只使用已保存配置，不接收前端传入的地址或密钥。
 
-### 5.6 文件上传
+### 5.6 文件传输（上传、浏览与下载）
 
 - `LocalFileSelection`：`localToken`、`fileName`、`sizeBytes`。`fileName` 只是选择框返回的**基名**，用于界面显示；`localToken` 是后端生成的不透明字符串，前端不得解析、拼接或跨会话复用。该类型**不含**本地绝对路径，也不含任何文件内容。
 - `UploadInfo`：`transferId`、`sessionId`、`remotePath`、`fileName`、`sizeBytes`、`startedAt`。`remotePath` 是提交时接受的路径，可能仍带 `~/` 前缀；`started` 事件携带服务器解析后的规范化路径。
@@ -311,15 +336,28 @@ type CommandError = {
   - `started`：`remotePath`、`sizeBytes`。每个上传的第一条，`seq` 从 1 开始；`remotePath` 已按服务器家目录解析。
   - `progress`：`transferredBytes`。单调不减的累计值，不按块回放。
   - `finished`：`outcome`、`transferredBytes`、`error`（失败时的 `CommandError`，其余为 `null`）。每个上传最后一条，必须且只能出现一次。
+- `RemoteEntryKind`（v1.8）：`file`、`directory`、`symlink`、`other`。符号链接按服务器返回的类型标记，不递归解析目标。
+- `RemoteDirEntry`（v1.8）：`name`、`path`、`kind`、`sizeBytes`（目录为 `null`）、`modifiedAt`（服务器未提供时为 `null`）。`path` 是后端拼接并规范化后的绝对路径，前端不需要自己做远端路径拼接。
+- `RemoteDirListing`（v1.8）：`sessionId`、`path`（规范化后的目录绝对路径）、`parentPath`（根目录为 `null`）、`entries`、`truncated`。`entries` 按目录优先、名称不区分大小写排序；最多 2000 项，超出时 `truncated` 为 `true`。不返回 `.` 或 `..`。
+- `LocalSaveSelection`（v1.8）：`saveToken`、`fileName`。`saveToken` 与上传令牌同规则：后端生成、不透明、10 分钟、单次消费；**不含本地绝对路径**。`fileName` 是用户在保存框中最终确认的基名，仅用于显示和审计。
+- `DownloadInfo`（v1.8）：`transferId`、`sessionId`、`remotePath`、`fileName`、`startedAt`。远端文件大小在 `started` 事件中给出，命令返回时尚未读取远端元数据。
+- `DownloadOutcome`（v1.8）：`completed`、`cancelled`、`failed` 三选一。
+- `DownloadEvent`（v1.8）：与 `UploadEvent` 同形的判别联合，`type` 为 `started`、`progress`、`finished`。
+  - `started`：`remotePath`、`sizeBytes`。每个下载的第一条，`seq` 从 1 开始；`remotePath` 已按服务器家目录解析，`sizeBytes` 来自服务器 `stat`。
+  - `progress`：`transferredBytes`。已写入本地临时文件的累计字节数，单调不减。
+  - `finished`：`outcome`、`transferredBytes`、`error`。每个下载最后一条，必须且只能出现一次。
 
 规则：
 
-- 上传绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的全部上传，并以 `finished(cancelled)` 收尾；如果传输在取消生效前已经失败，则以实际失败结果收尾。旧会话的 `transferId` 不可复用。
-- 一个会话同一时间最多一个上传；第二个并发请求返回 `transferBusy`，不排队。
+- 上传与下载绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的进行中传输，并以 `finished(cancelled)` 收尾；如果传输在取消生效前已经失败，则以实际失败结果收尾。旧会话的 `transferId` 不可复用。
+- 一个会话同一时间最多一个文件传输（上传或下载合计）；第二个并发请求返回 `transferBusy`，不排队。
 - 进度事件的 `seq` 在同一 `transferId` 内连续递增；`finished` 之后不再发送该传输的事件。
 - 进度通道只传字节计数与结果，不传文件内容、本地路径或远端主机凭据。
-- 远端已存在目标且 `overwrite` 为 `false` 时返回 `conflict`，不创建、不截断。
-- 取消与失败都可能留下远端半成品文件；后端**不自动删除**它（删除是另一个能力，见 §11）。界面必须明确告知这一点。
+- 上传：远端已存在目标且 `overwrite` 为 `false` 时返回 `conflict`，不创建、不截断。
+- 上传取消与失败都可能留下远端半成品文件；后端**不自动删除**它（删除是另一个能力，见 §11）。界面必须明确告知这一点。
+- 下载：后端先写目标同目录的隐藏临时文件，成功后才替换目标；取消或失败删除临时文件，目标文件保持原样。保存框负责「是否覆盖已有本地文件」的确认，后端不再弹第二个框。
+- 下载启动时以服务器 `stat` 为准：路径不存在、权限不足或不是普通文件返回 `remotePathDenied`；符号链接按目标文件处理。
+- 目录浏览是只读动作：不产生 `CommandProposal`、审批或审计记录，也不返回文件内容。路径必须是绝对路径、`/` 或 `~/` 开头；由服务器 `realpath` 规范化后再列出。
 
 ## 6. 命令
 
@@ -339,6 +377,10 @@ type CommandError = {
 | `transfer_pick_local_file` | — | `LocalFileSelection \| null` | `unavailable` | P4 |
 | `upload_start` | `sessionId`, `localToken`, `remotePath`, `overwrite`, `progress` | `UploadInfo` | `invalidArgument`, `notConnected`, `transferBusy`, `sftpUnavailable`, `remotePathDenied`, `conflict` | P4 |
 | `upload_cancel` | `transferId` | `void` | — | P4 |
+| `remote_list_dir` | `sessionId`, `path` | `RemoteDirListing` | `invalidArgument`, `notConnected`, `sftpUnavailable`, `remotePathDenied` | P5 |
+| `transfer_pick_save_path` | `suggestedName` | `LocalSaveSelection \| null` | `invalidArgument`, `unavailable` | P5 |
+| `download_start` | `sessionId`, `remotePath`, `saveToken`, `progress` | `DownloadInfo` | `invalidArgument`, `notConnected`, `transferBusy`, `sftpUnavailable`, `remotePathDenied` | P5 |
+| `download_cancel` | `transferId` | `void` | — | P5 |
 | `sessions_list` | — | `SessionSummary[]` | `internal` | P1 |
 | `session_connect` | `hostId` | `SessionConnectResult` | `credentialRequired`, `credentialInvalid`, `credentialStoreUnavailable`, `authFailed`, `hostUnreachable`, `timeout` | P1 |
 | `session_resolve_host_key` | `challengeId`, `decision` | `SessionConnectResult` | `challengeExpired`, `challengeNotFound`, `decisionNotAllowed`, `credentialStoreUnavailable`, `authFailed`, `hostUnreachable` | P1 |
@@ -431,6 +473,21 @@ type CommandError = {
 - 上传走独立的 SFTP 子系统通道（`sftp`），与 PTY、AI exec 通道复合同一条 SSH 传输连接（§6.3）。它不写入 PTY，不经过 AI 工具循环，也不产生 `CommandProposal`。
 - 传输期间前端不得复用该 `transferId` 发起第二个上传；结束后 `transferId` 不可复用。
 
+### 6.8 远端目录浏览与下载命令语义
+
+- `remote_list_dir` 是只读命令：不产生 `CommandProposal`、审批或审计记录，也不返回文件内容。它每次打开一个短命的 SFTP 子系统通道，不占用会话的文件传输槽位，因此可以和上传/下载并行调用。
+- `remote_list_dir.path` 必须是绝对路径、`/`、`~` 或以 `~/` 开头的家目录路径，长度 1–4096，不能含 NUL 或 `\r`、`\n`。与上传不同，目录路径允许以 `/` 结尾（根目录就是 `/`）；`~` 单独出现表示服务器家目录。后端先按服务器家目录解析 `~`，再用服务器 `realpath` 规范化；解析失败、路径不存在、无权限或不是目录统一返回 `remotePathDenied`。
+- 列目录最多返回 2000 项；后端在读取到第 2001 项时停止并返回 `truncated: true`，不会为了计数把整棵目录读进内存。条目按「目录优先、名称不区分大小写」排序。名称里含 `/`、`\`、NUL 或换行符的异常条目会被跳过，避免服务器伪造的路径逃出当前目录。
+- `transfer_pick_save_path` 打开原生保存框，返回 `LocalSaveSelection` 或 `null`（取消不是错误）。`suggestedName` 只能是基名（不能含 `/`、`\`、NUL 或换行符，最长 255 字节）；非法值返回 `invalidArgument`，不打开对话框。保存框负责「是否覆盖已有本地文件」的确认；后端不再弹第二个框。保存框打不开时返回 `unavailable`，与用户取消区分开。
+- `saveToken` 与上传的 `localToken` 同规则：有效期 10 分钟、单次消费、不携带路径信息。过期、已使用或不属于本进程的令牌返回 `invalidArgument`。
+- `download_start` 只接受令牌，不接受本地路径。它先校验远端路径、会话状态与并发槽位，再消费令牌并在后台启动下载；顺序与 `upload_start` 一致：并发槽位被占用时返回 `transferBusy`，且不烧掉令牌。
+- `remotePath` 必须是普通文件（符号链接按目标文件处理），校验规则同 §6.7。路径不存在、无权限、是目录或其他非普通文件返回 `remotePathDenied`。
+- 下载先写目标同目录的隐藏临时文件，全部写完并刷盘后才替换目标；取消或失败会删除临时文件，目标文件保持原样。替换已有文件时允许短暂的非原子窗口（Windows 不允许直接覆盖重命名），但目标内容在成功前不会被截断。
+- 本地目标目录不存在、不可写或临时文件创建失败时，以 `finished(failed)` 收尾，错误码为 `unavailable`；错误消息与事件不得包含本地绝对路径。
+- `download_cancel` 幂等：未知或已结束的 `transferId` 返回成功。取消在下一个块边界生效，未完成的临时文件会被删除。
+- 下载同样绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的进行中下载，并以 `finished(cancelled)` 收尾。上传与下载共用一个会话传输槽位（§5.6）。
+- 目录浏览、下载与上传都不写入 PTY、不经过 AI 工具循环，也不会把文件内容送进 webview；下载数据由 Rust 直接写入本地文件。
+
 ## 7. 全局事件
 
 | 事件名 | 载荷 | 触发时机 |
@@ -491,14 +548,14 @@ v1.2 起，`src/bindings.ts` 的 `events.*.listen` 由生成器提供，回调�
 - 执行前后端必须重新校验提议状态、命令哈希、策略、会话代际和 120 秒窗口；任一项失败时发 `toolCallFinished(error)`，不拉起进程。
 - 工具结果最多 64 KiB，超出截断并标注；回填模型和事件预览前都先脱敏，`resultPreview` 最多 2 KiB。
 
-### 8.3 上传进度通道
+### 8.3 文件传输进度通道
 
-`upload_start` 传入 `Channel<UploadEvent>`。后端返回 `UploadInfo` 后开始发送事件。
+`upload_start` 传入 `Channel<UploadEvent>`，`download_start` 传入 `Channel<DownloadEvent>`。后端返回 `UploadInfo` / `DownloadInfo` 后开始发送事件。两者的事件形状相同，`type` 均为 `started`、`progress`、`finished`。
 
 | type | 关键字段 | 说明 |
 |---|---|---|
 | `started` | `remotePath`, `sizeBytes` | 第一条，`seq` 从 1 开始。 |
-| `progress` | `transferredBytes` | 累计已写入远端的字节数，单调不减。 |
+| `progress` | `transferredBytes` | 累计已传输的字节数，单调不减。 |
 | `finished` | `outcome`, `transferredBytes`, `error` | 最后一条，必须且只能出现一次。 |
 
 规则：
@@ -507,7 +564,8 @@ v1.2 起，`src/bindings.ts` 的 `events.*.listen` 由生成器提供，回调�
 - `progress` 节流到约 100 ms 一次或每 1 MiB 一次，取先到者，避免小文件刷屏。
 - `finished` 之后不再发送该传输的事件；前端此时才可以把状态改为完成、已取消或失败。
 - 通道发送失败（webview 已销毁）时后端停止传输并按 `failed` 记录审计，不会无限重试。
-- 通道只传计数与结果，不传文件字节。上传方向的数据由 Rust 直接从磁盘读入 SFTP 通道，不经过 webview。
+- 通道只传计数与结果，不传文件字节。上传方向的数据由 Rust 直接从磁盘读入 SFTP 通道，下载方向由 Rust 从 SFTP 直接写入本地文件，两个方向都不经过 webview。
+- 下载的 `started.sizeBytes` 是启动时 `stat` 的快照；`finished.transferredBytes` 是实际写入的字节数，文件在传输期间变化时以后者为准。
 
 ## 9. 审批协议
 
@@ -579,13 +637,13 @@ proposalCreated(pending) + proposal 审计
 
 当前所有工具（包括只读工具）都要求人工审批，因此不产生 `toolCall` 免审批记录；`toolCall` 类型保留给后续只读自动放行策略。连接和断开写 `connection` 记录；策略拒绝写 `policy` 记录。审计只追加，不更新、不删除。
 
-人工发起的文件上传单独记录（v1.7）：
+人工发起的文件传输（上传与下载）单独记录（v1.7，v1.8 扩展到下载）：
 
-1. `fileTransfer` / `started`：在打开 SFTP 目标之前写入，`actor` 为 `human`，`command` 记录脱敏后的 `本地基名 → 远端路径`，并记 `sessionId`、`hostId`。
+1. `fileTransfer` / `started`：在打开 SFTP 目标或本地临时文件之前写入，`actor` 为 `human`，`command` 记录脱敏后的方向文本（上传为 `本地基名 → 远端路径`，下载为 `远端路径 → 本地基名`），并记 `sessionId`、`hostId`。
 2. `fileTransfer` / `transferred`：传输完成时写入，`durationMs` 为耗时。
 3. `fileTransfer` / `failed` 或 `cancelled`：失败或取消时写入。
 
-这条路径的审计是 **best effort**：写入失败只记录日志，不阻止人工上传，也不会把已完成的传输改写成失败。它不写 `proposal` / `approval` 记录，因为不存在 AI 提议，也不存在审批决策；审计里不会出现「已批准」这种会误导事后审查的结论。
+这条路径的审计是 **best effort**：写入失败只记录日志，不阻止人工传输，也不会把已完成的传输改写成失败。它不写 `proposal` / `approval` 记录，因为不存在 AI 提议，也不存在审批决策；审计里不会出现「已批准」这种会误导事后审查的结论。目录浏览不写审计。
 
 ### 10.2 存储字段
 
@@ -616,7 +674,7 @@ proposalCreated(pending) + proposal 审计
 
 ### 10.3 密钥与加密
 
-- 首次启动生成 32 字节审计主密钥，存入系统钥匙串，服务名 `com.sshai.app`，账户名 `audit-master-v1`。
+- 首次启动生成 32 字节审计主密钥，存入系统钥匙串，服务名 `com.signet.app`，账户名 `audit-master-v1`。
 - 用 HKDF-SHA256 从主密钥派生两个 32 字节密钥：`chain_key` 和 `command_key`，info 分别为 `sshai-audit-chain-v1` 和 `sshai-audit-command-v1`。
 - 命令用 AES-256-GCM 加密，nonce 12 字节，AAD 为 `entry_id + ":" + seq + ":1"`。密文包含认证标签。
 - `hash = HMAC-SHA256(chain_key, "sshai-audit-v1\n" + prev_hash + "\n" + canonical_json(payload))`。
@@ -657,12 +715,13 @@ proposalCreated(pending) + proposal 审计
 10. 主机密钥变化硬拒绝，不提供忽略按钮。
 11. 所有输入在后端重新校验和 clamp，不能信任前端已经校验过。
 12. Mock adapter 不执行任何真实命令，不保存任何真实秘密。
-13. 本地文件路径只能来自原生选择框，webview 只能拿到不透明令牌；不存在「传任意本地路径到远端」的 command。
-14. 文件上传不写入 PTY、不经过 AI 工具循环、不产生 `CommandProposal`；它和人工终端输入一样，是人的直接动作，走审计但不走审批。
+13. 本地文件路径只能来自原生选择框，webview 只能拿到不透明令牌；不存在「传任意本地路径到远端」或「把远端文件写到任意本地路径」的 command。
+14. 文件上传与下载不写入 PTY、不经过 AI 工具循环、不产生 `CommandProposal`；它们和人工终端输入一样，是人的直接动作，走审计但不走审批。
+15. 目录浏览只返回名称、类型、大小与修改时间，不返回文件内容；它不产生提议、审批或审计记录。
 
 ## 12. Mock 对齐
 
-- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 35 个命令和 3 个事件。
+- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 39 个命令和 3 个事件。
 - Mock 的错误码、状态机、审批限制、审计字段必须和本契约一致；可以简化耗时，但不能放宽安全规则。
 - Mock 的原生确认用明确标注“模拟系统确认”的独立对话框表示，不能直接自动批准。
 - Mock 收到密码、口令或 API Key 时只校验非空，立即丢弃，只保留 `configured` 布尔值。
@@ -674,7 +733,7 @@ proposalCreated(pending) + proposal 审计
 
 - 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
 - 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
-- 命令面测试：35 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 命令面测试：39 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
 - 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`；遗留 `api.ts` 已删除，没有迁移债豁免。
 - 事件清单测试：三个事件名和载荷类型一致，AI 通道事件与上传通道事件都是判别联合。
 - 高危拦截：critical 提议的 `allowedDecisions` 不含 scope；UI 不渲染该按钮；直接请求 scope 返回 `decisionNotAllowed`。
@@ -685,6 +744,9 @@ proposalCreated(pending) + proposal 审计
 - 终端背压：1 MiB 窗口、ack 累计、30 秒超时、通道断开停止读取。
 - 上传通道：`seq` 连续，重复和乱序被忽略，`finished` 只出现一次；取消在块边界生效；同一会话第二个上传返回 `transferBusy`。
 - 上传令牌：未知、过期、已消费的 `localToken` 返回 `invalidArgument`；`upload_start` 不接受本地路径参数。
+- 下载通道：与上传同形的 `seq` / `finished` 约束；取消删除临时文件且不动目标文件；下载与上传共用会话槽位。
+- 下载令牌：未知、过期、已消费的 `saveToken` 返回 `invalidArgument`；`download_start` 不接受本地路径参数。
+- 目录浏览：`.` 或 `..` 不返回；超过 2000 项时 `truncated` 为 `true`；不产生提议、审批或审计；路径规范化失败返回 `remotePathDenied`。
 - AI 顺序：seq 连续，重复和乱序被忽略，runFinished 只出现一次。
 - 审计链：篡改任意字段、密文或 prev_hash 都能被 `audit_verify` 发现；删除尾部条目由 `audit.head` 锚点发现。
 - 脱敏：密钥、token、内网地址、二进制和控制字符不会进入 LLM 上下文或前端事件。
@@ -695,8 +757,8 @@ proposalCreated(pending) + proposal 审计
 
 | 能力 | 当前 | 目标阶段 |
 |---|---|---|
-| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（35 命令 / 3 事件 / 45 错误码） | 完成 |
-| 命令注册与错误模型 | 35 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
+| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（39 命令 / 3 事件 / 45 错误码） | 完成 |
+| 命令注册与错误模型 | 39 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
 | PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
 | 主机 CRUD、凭据 | P1b 完成主机 CRUD 与 SQLite 持久化；凭据默认只放内存，用户显式选择 `persist: true` 时写入系统钥匙串。`CredentialStatus.persisted` 如实反映，读取失败返回 `credentialStoreUnavailable`，不静默降级。修改认证方式/私钥路径、清除凭据和删除主机会尝试移除钥匙串条目 | 完成 |
@@ -704,10 +766,11 @@ proposalCreated(pending) + proposal 审计
 | AI 对话、流式、工具调用 | P3 完成：文本对话 + 多轮工具调用。`ai_conversation_get` / `ai_send_message` / `ai_cancel_run` 接真实 LLM（Ollama NDJSON 与 OpenAI 兼容 SSE），工具调用串行、每轮提议都需审批，执行走独立 SSH exec channel；`seq` 连续、`runFinished` 唯一 | 完成 |
 | 审批、Rust 原生确认 | P3 完成：`ApprovalService` 状态机、120 秒 TTL、15 分钟范围授权、幂等决策、`claim_audit` 去重、`recheck_execution` 复算；`rfd` 系统确认框，同一时间只允许一个；批准审计失败时失败关闭 | 完成 |
 | 文件上传（SFTP） | P4 完成：`russh-sftp` 子系统复用现有 SSH 传输；本地路径只来自原生选择框，webview 只拿一次性令牌；`upload_start` / `upload_cancel` 与 `Channel<UploadEvent>` 进度；默认不覆盖已存在文件；写 `fileTransfer` 审计（best effort） | 完成 |
+| 目录浏览与下载（SFTP） | P5 完成：`remote_list_dir` 规范化远端目录并返回最多 2000 项；保存框只回传 `saveToken`，下载先写同目录临时文件再替换目标；`download_start` / `download_cancel` 与 `Channel<DownloadEvent>` 进度；上传与下载共用一个会话传输槽位；写 `fileTransfer` 审计（best effort），浏览不写审计 | 完成 |
 | 审计、哈希链、加密命令 | P2a + P3 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现；连接、提议、审批、执行写真实记录，提议/批准/执行启动失败关闭 | 完成 |
 | 设置、BYOK、Ollama | 设置后端完成：5 个 `settings_*` 命令真实实现。非秘密配置（provider / baseUrl / model）存 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。`settings_test_llm` 用已保存配置发一次最小自检请求，不写对话或审计。LLM 调用由 P3 消费这些配置 | 完成 |
 
-| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 35 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
+| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 39 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
 
 契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
 
@@ -766,7 +829,7 @@ proposalCreated(pending) + proposal 审计
 
 - `src-tauri/src/storage/` 进入模块树（`lib.rs` 增加 `mod storage;`）。此前该目录只是留在磁盘上、不参与编译。
 - 新增 `storage/hosts.rs`：`hosts` 表参数化 CRUD（`list` / `get` / `create` / `update` / `delete`），不持有 `Connection`、不依赖 async 与 Tauri。
-- 新增 `AppState`，在 Tauri `setup` 中打开数据库并 `manage` 注入。数据库路径为 `app_data_dir()/sshai.db`（Windows 上 `%APPDATA%\com.sshai.app\sshai.db`）。打开失败会中止启动，**不会**让主机命令在无存储的情况下运行。
+- 新增 `AppState`，在 Tauri `setup` 中打开数据库并 `manage` 注入。数据库路径为 `app_data_dir()/signet.db`（Windows 上 `%APPDATA%\com.signet.app\signet.db`）。打开失败会中止启动，**不会**让主机命令在无存储的情况下运行。
 - 建库已验证：首次启动后 `PRAGMA user_version = 1`，`hosts` 与 `known_hosts` 两表及三个唯一索引均存在，`hosts` 行数为 0。
 - 错误映射保持向内收敛：新增 `StorageError::InvalidField` / `Conflict`，分别对应契约的 `invalidArgument` / `conflict` 并通过 `field` 定位；SQLite 索引名与 SQL 原文不进入 IPC。
 - `CredentialStatus` 不由存储层派生：凭据存于进程内，元数据表中任何一列都不含密码、口令或私钥内容。改 `authKind` / `keyPath` 后清除已存凭据的责任在命令层，尚未实现。
@@ -780,7 +843,7 @@ proposalCreated(pending) + proposal 审计
 
 P1b 交付完成，8 个 `hosts_*` 命令从 `unavailable` stub 变为真实实现。
 
-- **持久化**：`hosts` 表落盘到 `app_data_dir()/sshai.db`（Windows: `%APPDATA%\com.sshai.app\sshai.db`）。参数化 CRUD，`label`（大小写不敏感）与 `host+port+username` 各有唯一约束。文件权限在 Unix 收紧为 `0o600`。
+- **持久化**：`hosts` 表落盘到 `app_data_dir()/signet.db`（Windows: `%APPDATA%\com.signet.app\signet.db`）。参数化 CRUD，`label`（大小写不敏感）与 `host+port+username` 各有唯一约束。文件权限在 Unix 收紧为 `0o600`。
 - **凭据**：新增 `src-tauri/src/credentials/`，进程内 `HashMap<hostId, Zeroizing<String>>`。`persist: true` 一律返回 `credentialStoreUnavailable`（钥匙串尚未接入，不得谎称已保存）。覆盖、清除、删除主机时旧的 `Zeroizing` 值被擦除。
 - **凭据失效联动**（契约 §5.1 规则）：`hosts_update` 检测到 `authKind` 或 `keyPath` 变化时清除该主机凭据；`hosts_delete` 同时清除内存凭据。
 - **`hostInUse` 未实现**：需要活动会话表，属 P1c。当前删除主机不会因会话被拒。
@@ -829,7 +892,7 @@ P1d 交付完成：`terminal_attach`、`terminal_write`、`terminal_resize`、`t
 P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavailable` stub 变为真实实现，`audit-appended` 事件首次真正发出，连接/断开开始写入 `connection` 记录。没有新增 command、event、错误码或字段，`export_bindings` 无 diff。
 
 - **存储**：schema v2 新增 `audit_entries` 表（字段同 §10.2），并用 `BEFORE UPDATE` / `BEFORE DELETE` 触发器 `RAISE(ABORT)`。迁移是增量的：已有 v1 数据库（hosts / known_hosts）直接升级，不重建。
-- **密钥**：新增 `keyring = 4` 依赖，首次启动在系统钥匙串生成 32 字节主密钥（服务 `com.sshai.app`，账户 `audit-master-v1`，base64 文本存储）。HKDF-SHA256 派生 `chain_key` / `command_key`，info 与契约一致。钥匙串不可用时 `AppState.audit_keys = None`：连接审计跳过并记录 warn，手工终端照常可用；`audit_verify` 返回 `keyAvailable: false` 且 `valid: false`。
+- **密钥**：新增 `keyring = 4` 依赖，首次启动在系统钥匙串生成 32 字节主密钥（服务 `com.signet.app`，账户 `audit-master-v1`，base64 文本存储）。HKDF-SHA256 派生 `chain_key` / `command_key`，info 与契约一致。钥匙串不可用时 `AppState.audit_keys = None`：连接审计跳过并记录 warn，手工终端照常可用；`audit_verify` 返回 `keyAvailable: false` 且 `valid: false`。
 - **密文**：命令用 AES-256-GCM 加密，nonce 12 字节，AAD 为 `entryId:seq:hashVersion`，只存密文与 nonce；`AuditEntry` 只返回脱敏命令与两个 SHA-256。
 - **哈希链**：`hash = HMAC-SHA256(chain_key, "sshai-audit-v1\n" + prev_hash + "\n" + canonical_json(payload))`，payload 覆盖除 `hash` 外的全部字段，`capabilities` 写为排序后的 JSON 数组并在校验时要求等于其规范化序列化。空账本第一条的 `prev_hash` 为 64 个 `0`。
 - **锚点**：`audit.head` 与数据库同目录，内容 `{seq, hash, hmac}`，HMAC 输入为 `sshai-audit-head-v1\n{seq}\n{hash}`（契约只规定字段，内部输入串在此定稿）。每次追加在事务提交后原子替换（tmp + rename）。启动时 `reconcile_head`：数据库领先锚点视为崩溃窗口并重写；锚点领先数据库视为截断、保留给 `audit_verify` 报告；空库首启写 `seq 0` 种子锚点，使空账本可校验为 `valid: true` 而不是“锚点缺失”。
@@ -873,7 +936,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 - **存储**：schema v3 新增 `settings(key, value, updated_at)`，沿用增量迁移（`PRAGMA user_version`）。键为 `llm.provider` / `llm.base_url` / `llm.model`；缺行时返回默认值（Ollama、`http://127.0.0.1:11434`、空模型名）。**不给模型默认值**：替用户宣称一个可能没拉取的模型，等于伪造可用状态。
 - **写入**：`settings_update_llm` 先校验再在一个事务里写三行，校验失败时一行都不落盘（有单测覆盖「非法更新不改动已存值」）。
 - **校验**（§6.6，纯函数 + 单测）：`baseUrl` 仅接受 `http://` / `https://`；非本机地址（非 `localhost` / `127.0.0.1` / `::1` / `0.0.0.0`）必须 HTTPS；拒绝 URL 内嵌用户名或密码、拒绝带 `key` / `token` / `secret` / `password` / `auth` 的查询串、拒绝空白与控制字符、长度上限 2048。模型名必填、≤128 字符、无控制字符。失败返回 `invalidArgument` 且带 `field`（`baseUrl` / `model`）。
-- **API Key**：`settings_set_api_key` 直接写系统钥匙串（service `com.sshai.app`，account `llm-api-key-v1`），长度与空值校验失败返回 `invalidArgument`（`field: apiKey`），钥匙串不可用返回 `credentialStoreUnavailable`；`settings_clear_api_key` 幂等。命令层不记录、不回显、不缓存 key，返回值只有 `apiKeyConfigured`。
+- **API Key**：`settings_set_api_key` 直接写系统钥匙串（service `com.signet.app`，account `llm-api-key-v1`），长度与空值校验失败返回 `invalidArgument`（`field: apiKey`），钥匙串不可用返回 `credentialStoreUnavailable`；`settings_clear_api_key` 幂等。命令层不记录、不回显、不缓存 key，返回值只有 `apiKeyConfigured`。
 - **审计密钥状态**：`AppSettings.auditKeyStatus` 由 `AppState.audit_keys` 实际是否存在派生（`available` / `unavailable`），不再是固定值。`policyVersion` 取 `policy::POLICY_VERSION`（见 §14.24，审计行 `policy_version` 同源）。
 - **前端**：`real.ts` 交付 4 个 `settings_*` 命令；设置页在 real 模式可用，加载 / 错误 / 未配置三态齐备。API Key 输入为非受控 `<input type="password">` + ref，提交后无论成败都清空 DOM 值，卸载时再清一次；页面只保留 `apiKeyConfigured`。切换提供方会把 Base URL 重置为该提供方默认值并清空模型，避免把 OpenAI 地址留给 Ollama。
 
@@ -948,7 +1011,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 
 ### 14.16 打包构建与生产 CSP 验收（2026-12-02）
 
-用 `pnpm tauri build --debug --no-bundle` 生成内嵌前端的桌面产物（`target/debug/sshai.exe`），并以 `http://tauri.localhost/` 加载，此时生效的是 `csp` 而不是 `devCsp`。
+用 `pnpm tauri build --debug --no-bundle` 生成内嵌前端的桌面产物（`target/debug/signet.exe`），并以 `http://tauri.localhost/` 加载，此时生效的是 `csp` 而不是 `devCsp`。
 
 - **已验证**：应用外壳与样式正常渲染（`script-src 'self'` / `style-src 'self' 'unsafe-inline'` 未阻断）；`hosts_list` / `audit_list` 等 IPC 调用成功；一次性密码连接 → 真实 SSH PTY → 终端键入 `hello` 后测试服务端收到 6 个 DATA 字节（5 字符 + 回车）；AI 文本流与 `proposalCreated` 经 `Channel<AiEvent>` 正常到达并渲染审批卡片。未观察到 CSP 拦截。
 - **未覆盖**：`--release` 安装包与升级路径；打包后 WebView2 的开发者工具控制台逐条告警审查；CSP 下的图片/字体边界场景（当前仅 `data:` 与自身资源）。
@@ -974,7 +1037,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 
 `hosts_credentials_set` 的 `persist: true` 从失败关闭变为真实持久化。没有新增 command、event、错误码或类型字段；`export_bindings` 无 diff。API Key 与审计主密钥继续使用同一钥匙串服务下的不同账户。
 
-- **存储分层**：`CredentialStore` 同时支持内存与钥匙串。`persist: false`（默认）只写入进程内 `Zeroizing<String>`；`persist: true` 写入系统钥匙串并删除内存副本，`CredentialStatus.persisted` 为 `true`。钥匙串账户名为 `host-credential-v1-{hostId}`，服务名 `com.sshai.app`；hostId 是 UUID，不是秘密。
+- **存储分层**：`CredentialStore` 同时支持内存与钥匙串。`persist: false`（默认）只写入进程内 `Zeroizing<String>`；`persist: true` 写入系统钥匙串并删除内存副本，`CredentialStatus.persisted` 为 `true`。钥匙串账户名为 `host-credential-v1-{hostId}`，服务名 `com.signet.app`；hostId 是 UUID，不是秘密。
 - **读取边界**：`status` 先看内存再看钥匙串，但只返回布尔值；`copy_secret` 是唯一返回秘密字节的路径，返回值用 `Zeroizing` 包裹，只用于一次连接尝试，绝不进入 IPC、错误、日志或事件。钥匙串读取失败时 `status` 退化为未配置，连接路径返回 `credentialStoreUnavailable`；前端工作区会把该错误当作凭据提示，允许改用「仅本次」。
 - **失效联动**：修改 `authKind` 或 `keyPath`、`hosts_credentials_clear`、`hosts_delete` 都会尝试删除钥匙串条目；删除是 best effort，钥匙串后端不可用时内存值仍会清除，但无法保证已落盘的条目同时消失。删除主机后 hostId 不会复用，遗留条目无法再被应用读取。
 - **前端**：凭据对话框增加默认未勾选的「保存到系统钥匙串」复选框；它只保存非秘密偏好，秘密仍只存在于 `ref` + 非受控输入。提交后无论成败都清空 DOM 值与 ref。认证失败或钥匙串读取失败时对话框保持打开，用户可直接覆盖旧凭据；不会让用户反复重试同一个错误秘密。主机卡片对已配置凭据提供「清除凭据」，经确认后调用 `hosts_credentials_clear`；卡片只显示 `configured` / `persisted` 布尔值。mock 不保存秘密，只按 `persist` 返回 `configured` / `persisted` 布尔值。
@@ -1040,7 +1103,24 @@ PRD §4.2 把 SFTP 列为非目标，README 也一直写「SFTP（下一步）�
 
 验证：`cargo test --lib`（新增令牌一次性/过期、远端路径校验、覆盖冲突、取消在块边界生效、进度节流与 `finished` 唯一、审计 best effort 不阻断传输）、`pnpm test`（新增上传面板四态、进度与取消、`finished` 去重、契约清单 35 命令）、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`。
 
-未完成/风险：只支持上传，没有下载、目录浏览、断点续传或远端删除，因此取消后无法在应用内清理半成品文件；`~` 以外的 shell 展开不做（如 `$HOME`），远端路径必须是绝对路径或 `~/` 开头；符号链接与硬链接语义由服务器决定，后端不做解析；上传不做内容校验（不计算远端哈希），完整性只能靠 SFTP 传输层；审计 best effort 意味着密钥不可用期间的上传没有审计记录。
+未完成/风险（当时）：只支持上传，没有下载、目录浏览、断点续传或远端删除，因此取消后无法在应用内清理半成品文件。下载与目录浏览已在 §14.27 补齐；断点续传和远端删除仍未实现。`~` 以外的 shell 展开不做（如 `$HOME`），远端路径必须是绝对路径或 `~/` 开头；符号链接与硬链接语义由服务器决定，后端不做解析；上传不做内容校验（不计算远端哈希），完整性只能靠 SFTP 传输层；审计 best effort 意味着密钥不可用期间的上传没有审计记录。
+
+### 14.27 SFTP 目录浏览与下载（2026-12-06）
+
+P4 只交付了上传。本次补上单文件下载与远端目录浏览，契约升到 v1.8：新增 4 个命令（`remote_list_dir`、`transfer_pick_save_path`、`download_start`、`download_cancel`）、1 个下载进度通道、7 个类型，命令数 35 → 39，错误码仍为 45 个。范围明确排除断点续传、远端删除、目录递归下载和拖拽传输。
+
+- **信任边界**：下载目标只来自原生保存框（`transfer_pick_save_path`），绝对路径留在 Rust 的 `LocalSaveTargets`，webview 只拿到 10 分钟有效、单次消费的 `saveToken`。`download_start` 不接受本地路径，被控制的 webview 不能把远端文件写到任意位置。保存框失败返回 `unavailable`，用户取消返回 `null`，两者不混淆。
+- **为什么与上传共用一个槽**：上传和下载都是人工发起、占用同一条 SSH 传输的连接型操作。`UploadRegistry` 因此泛化为 `TransferRegistry` / `ActiveTransferHandle` / `cancel_session_transfer`，每会话同时只允许一个传输；第二个请求返回 `transferBusy`，且在消费令牌之前拒绝，不烧掉用户刚选的保存位置。目录浏览不占槽位。
+- **目录浏览**：`remote_list_dir` 每次打开短命 SFTP 子系统，用服务器 `realpath` 规范化路径后读取元数据；只接受绝对路径、`/` 或 `~/` 开头（允许根目录和结尾 `/`）。最多返回 2000 项，目录优先、名称不区分大小写排序，不返回 `.` / `..`，名称含分隔符或控制字符的条目不展示。浏览不产生提议、审批或审计。
+- **下载写入**：先 `stat`，路径不存在、无权限、是目录或其他非普通文件返回 `remotePathDenied`；符号链接按目标文件处理。远端大小写入 `started.sizeBytes`。本地先写目标同目录的 `.signet-{transferId}.part`，逐块写入并 `sync_all`，成功后才替换目标。Windows 不允许直接覆盖重命名，`replace_target` 在 `AlreadyExists` / `PermissionDenied` 时先删旧目标再重命名；这是契约 §6.8 记录的短暂非原子窗口，但成功前不会截断目标。
+- **取消与失败**：取消在下一个块边界生效，取消或失败都会删除临时文件，已有目标保持原样。事件固定为 `started` / `progress` / 唯一 `finished`，`seq` 从 1 连续；会话关闭、重连、断线、旧会话替换或主机删除会先取消该会话的传输。下载写 `fileTransfer` 审计（方向为「远端路径 → 本地基名」，能力 `readFile`），best effort，不阻断人工传输，也不产生审批记录。
+- **前端**：工作区抽屉改为「文件传输」，两个标签页「浏览与下载」/「上传」。浏览页自动加载 `~`，支持路径输入、刷新、上一级、进入目录、文件大小与 `truncated` 提示；下载显示进度、取消和完成/失败/取消结果。加载、空、错误、断线四态都有专门文案；错误留在面板内，不阻塞终端或上传标签。目录浏览不因传输进行中而禁用。
+- **错误码复用**：没有新增错误码。目录或下载路径问题用 `remotePathDenied`，本地写入失败用 `unavailable`，槽位冲突用 `transferBusy`，令牌或建议名非法用 `invalidArgument`。`remotePathDenied` 的前端文案改为同时覆盖读写，不再写成「拒绝写入」。
+- **测试**：Rust 侧新增目录排序/截断/路径拒绝、保存令牌单次与过期、下载完成/覆盖/取消/失败、本地目录不可写不泄漏路径、prelude 失败仍发 `started` + `finished`、真实 SSH 子系统下载与目录浏览，以及上传/下载共享 `TransferRegistry` 槽位；测试用内存 SFTP 服务器实现了 `opendir` / `readdir` / `read` / 目录 `stat`。前端新增浏览导航、下载完成/取消、目录错误重试、上传占用槽位时下载禁用，mock 新增浏览不写审计、下载审计方向、共享槽位与保存令牌测试。
+
+验证：`cargo test --lib` 250 项、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`、`cargo run --bin export_bindings` 无 diff。
+
+未完成/风险：没有断点续传、远端删除或目录递归下载；浏览一次最多 2000 项，超出只能靠终端或缩小目录；Windows 覆盖目标存在契约允许的短暂非原子窗口，若第二次重命名失败可能丢掉旧目标；下载不做内容校验（不计算哈希），完整性只靠 SFTP 与本地 `sync_all`；符号链接按服务器语义处理，后端不解析目标；审计 best effort 意味着密钥不可用期间的下载没有审计记录；真实 SSH 主机上的原生保存框、下载取消和断开路径仍需人工验收。
 
 ### 14.23 原生文件选择框打不开（2026-12-05）
 
@@ -1077,13 +1157,31 @@ PRD §4.2 把 SFTP 列为非目标，README 也一直写「SFTP（下一步）�
 - **契约**：没有新增 command、event、错误码或字段；语义澄清写进 §6.6 两条与 §14.17 的补注。`export_bindings` 无 diff。
 - **回归测试**：`a_probe_can_validate_a_candidate_before_any_model_is_saved`、`a_probe_without_a_candidate_falls_back_to_the_saved_model`、`a_run_still_requires_a_saved_model` 分别锁定「候选优先」「回落默认」「run 不放宽」。
 
-### 14.26 会话退役时未取消上传（2026-12-06）
+### 14.26 会话退役时未取消上传（2026-12-06，v1.8 起同时覆盖下载）
 
-P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的上传」，但真实后端的 `UploadRegistry::cancel_session` 只在测试和 mock 中调用：`session_close`、`session_reconnect`、`session_connect` 替换旧会话、`hosts_delete` 清理旧会话、`mark_disconnected` 都直接把会话从注册表移除。结果上传任务会继续写，直到失败或完成；前端可能收到 `failed` 而不是 `cancelled`，旧上传还会占着该会话唯一的传输槽。
+P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的上传」，但真实后端的 `UploadRegistry::cancel_session`（v1.8 起泛化为 `TransferRegistry`）只在测试和 mock 中调用：`session_close`、`session_reconnect`、`session_connect` 替换旧会话、`hosts_delete` 清理旧会话、`mark_disconnected` 都直接把会话从注册表移除。结果上传任务会继续写，直到失败或完成；前端可能收到 `failed` 而不是 `cancelled`，旧上传还会占着该会话唯一的传输槽。
 
-- **修复**：新增 `sftp::cancel_session_upload`，在上述五条退役路径（主机删除按被移除的每个 session 循环）先置取消标志，再关闭 PTY / 移除会话。`spawn_upload` 的 prelude（打开 SFTP、解析 `~/`）也检查该标志：会话在子系统打开期间被退役时，`finished` 报 `cancelled`，不把主动关闭误报成传输失败。注册表锁中毒只记录警告，不阻断会话关闭。
-- **测试侧**：`the_retirement_helper_flags_an_upload_under_the_real_lock` 锁定真实 `Mutex<UploadRegistry>` 路径；新增两条走**真实 SSH 传输**的测试——`a_real_transport_upload_writes_bytes_through_the_sftp_subsystem` 覆盖 `open_subsystem`（会话通道 + `sftp` 子系统 + 字节流），`retiring_a_session_cancels_a_live_upload_over_a_real_transport` 在真实传输上传到一半时通过 `cancel_session_upload` 置标志，断言唯一 `finished(cancelled)` 且远端只留下与进度一致的半成品。mock 上传结束时补写 `transferred` / `cancelled` / `failed` 审计行，与真实后端一致，并断言会话关闭后审计仍有 `cancelled` 收尾。
+- **修复**：新增 `sftp::cancel_session_upload`（v1.8 起为 `cancel_session_transfer`），在上述五条退役路径（主机删除按被移除的每个 session 循环）先置取消标志，再关闭 PTY / 移除会话。`spawn_upload` 的 prelude（打开 SFTP、解析 `~/`）也检查该标志：会话在子系统打开期间被退役时，`finished` 报 `cancelled`，不把主动关闭误报成传输失败。注册表锁中毒只记录警告，不阻断会话关闭。
+- **测试侧**：`the_retirement_helper_flags_a_transfer_under_the_real_lock` 锁定真实 `Mutex<TransferRegistry>` 路径；新增两条走**真实 SSH 传输**的测试——`a_real_transport_upload_writes_bytes_through_the_sftp_subsystem` 覆盖 `open_subsystem`（会话通道 + `sftp` 子系统 + 字节流），`retiring_a_session_cancels_a_live_upload_over_a_real_transport` 在真实传输上传到一半时通过 `cancel_session_transfer` 置标志，断言唯一 `finished(cancelled)` 且远端只留下与进度一致的半成品。mock 上传结束时补写 `transferred` / `cancelled` / `failed` 审计行，与真实后端一致，并断言会话关闭后审计仍有 `cancelled` 收尾。
 - **契约**：语义不变，§5.6 只补充「取消生效前已失败则以实际结果收尾」的竞态说明；没有新增命令、事件、错误码或字段，`export_bindings` 无 diff。
 - **未覆盖**：命令级接线（`session_close` 等）仍无法在无 Tauri `State` 的单元测试中构造，靠代码审查与 mock 生命周期测试；真实 SSH 主机与桌面端的关闭 / 重连 / 断线行为仍需人工验收。
 
 验证：`cargo test --lib` 231 项、`pnpm test` 25 文件 / 166 项、`pnpm typecheck`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`。
+
+### 14.28 远端目录树形视图（2026-12-06）
+
+§14.27 的目录浏览是**单目录平铺列表**：一次只显示一个目录，进子目录要「打开」、回来要「上一级」。用户要求「文件树表来显示服务器文件」，即一次看到层级结构。本次在浏览标签内加树形视图，**没有契约变更**：树是对同一个 `remote_list_dir` 的逐层懒加载，不新增命令、事件、错误码或类型，`export_bindings` 无 diff。
+
+- **为什么不需要新命令**：`remote_list_dir` 已接受任意远端路径并返回 `parentPath`，所以树只是「按需对每个展开的节点各调一次」。新增一个递归命令反而会把 2000 项上限成倍放大，并让一次请求阻塞整个面板。
+- **懒加载而非全量递归**：只有被展开的目录才读取。根节点打开时自动展开一次，其余节点在用户点击时才请求。避免一次连接就递归扫全盘，也不会因为某个子目录无权限导致整棵树失败。
+- **错误隔离到分支**：每个目录节点各自保存 `loading` / `error`。某个分支读失败时，只有该分支显示「目录名：错误标题」与「重试」，其余分支与根节点继续可用。
+- **双击不再折叠**：双击展开箭头会先展开再立即折叠，用户看到的是一个空节点，像是「点了没反应」。修法是**在子目录仍在加载时忽略后续点击**（而不是用时间窗口去抖）：加载完成后的点击一定是用户想折叠，必须立即生效。这一点由 `ignores a double click while a directory is still loading` 覆盖。
+- **首次实现踩到的真实缺陷（已修）**：最初在 `setState` 的 updater 里给外部变量赋值来判断「是否已加载/是否正在展开」，但 React 会延迟执行 updater，读到的仍是旧值，导致展开不触发请求。改为用 `stateRef` 读取已提交的状态。
+- **与平铺视图共存**：保留「列表 / 树」切换。列表仍是默认——回答「这个目录里有什么」最快；树回答「这棵子树的结构是什么」。树的行提供「下载」（文件）和「在列表中打开」（目录），后者切换到列表查看完整信息，两种视图读同一份缓存。
+- **不占传输槽位、不写审计**：浏览（含树展开）是只读操作，与 §14.27 一致；上传/下载仍共用每会话一个槽位。
+
+验证：`pnpm test` 25 文件 / **187 项**（新增 6 项树测试：根节点自动展开且不预取折叠子目录、按需展开与折叠不重复请求、加载中双击只请求一次、分支错误隔离、树行在列表中打开、树行直接下载）、`pnpm typecheck`、`pnpm build` 通过。
+
+补充（同次交付内修复）：树是**按会话**的状态，断线 / 重连时 hook 会整体清空（`resetToken` 变化即 `setState(initial)`），但视图选择（列表 / 树）是面板自己的 state，二者会脱节——重连后用户仍停在「树」视图，却看到「尚未打开目录树」。现在「树」视图在根为空且可浏览时会按当前路径自动重新打开。这条由 `useTransfer.tree.test.ts` 的三项覆盖：树加载并保留展开分支、会话代际变化时整棵树被清空（不残留旧会话的路径与权限假设）、已加载节点不重复请求。测试总数因此为 26 文件 / **190 项**。
+
+未完成/风险：树只做了「展开/折叠」，没有全选、递归下载、排序切换或搜索；展开的节点不做自动刷新，远端文件变化后需要点该分支的刷新；极深目录会因缩进占用横向空间（已限制单列最小宽度）；`remote_list_dir` 的 2000 项上限对超大目录仍然生效，树不绕过它。
