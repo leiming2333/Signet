@@ -106,8 +106,8 @@ pub fn mark_disconnected(app: &tauri::AppHandle, session_id: &str, host_id: &str
     );
     // A dropped transport cannot finish an upload. Flag it so the transfer loop
     // stops at the next chunk boundary and closes with `finished(cancelled)`
-    // instead of holding the session's only upload slot (§5.6).
-    crate::ssh::sftp::cancel_session_upload(&state.uploads, session_id);
+    // instead of holding the session's only transfer slot (§5.6).
+    crate::ssh::sftp::cancel_session_transfer(&state.transfers, session_id);
     // A disconnected transport stops the active run and invalidates every
     // pending proposal and scope grant: they can never be replayed on a new
     // connection (§9.3). History stays so the user can read it after reconnect.

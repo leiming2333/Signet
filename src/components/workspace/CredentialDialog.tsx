@@ -118,7 +118,7 @@ export default function CredentialDialog({
             disabled={busy}
           />
           <small className="field-hint">
-            提交后输入框立即清空。SSHAI 不会回读或在界面中显示这个值。
+            提交后输入框立即清空。Signet 不会回读或在界面中显示这个值。
           </small>
         </label>
 

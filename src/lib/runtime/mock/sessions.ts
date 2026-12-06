@@ -34,7 +34,7 @@ export function createSessions(options: {
   const records = new Map<string, SessionRecord>();
   const challenges = new Map<string, ChallengeRecord>();
   const expiredChallenges = new Set<string>();
-  const fingerprint = "SHA256:SSHAIMockFingerprintNotARealHostKey000000000";
+  const fingerprint = "SHA256:SignetMockFingerprintNotARealHostKey000000000";
   const target = (hostId: string) => {
     const host = options.hosts.get(hostId);
     return JSON.stringify([host.host, host.port, host.username, host.authKind, host.keyPath]);
@@ -134,7 +134,7 @@ export function createSessions(options: {
           invalidateChallenges(hostId);
           const challenge: HostKeyChallenge = {
             challengeId: id(), host: host.host, port: host.port, keyType: "ssh-ed25519",
-            fingerprintSha256: fingerprint, publicKey: "ssh-ed25519 SSHAI-MOCK-PUBLIC-KEY-NOT-FOR-AUTHENTICATION",
+            fingerprintSha256: fingerprint, publicKey: "ssh-ed25519 Signet-MOCK-PUBLIC-KEY-NOT-FOR-AUTHENTICATION",
             reason: keyState === "changed" ? "changed" : "unknown",
             allowedDecisions: keyState === "changed" ? ["reject"] : ["trustAndSave", "reject"],
             expiresAt: new Date(Date.now() + APPROVAL_TTL_MS).toISOString(),

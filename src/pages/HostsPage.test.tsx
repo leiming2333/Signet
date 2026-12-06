@@ -1,4 +1,4 @@
-﻿import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -85,7 +85,7 @@ describe("HostsPage", () => {
     const keyPath = within(dialog).getByLabelText("私钥路径") as HTMLInputElement;
     expect(keyPath).toHaveValue("");
     await user.click(within(dialog).getByRole("button", { name: "选择文件…" }));
-    await waitFor(() => expect(keyPath).toHaveValue("~/.ssh/sshai-mock-key"));
+    await waitFor(() => expect(keyPath).toHaveValue("~/.ssh/signet-mock-key"));
 
     // The picker returns a path string only: still no secret input anywhere.
     expect(within(dialog).queryByLabelText(/密码|口令/)).not.toBeInTheDocument();

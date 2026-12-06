@@ -1,4 +1,4 @@
-//! SSHAI backend entry point.
+//! Signet backend entry point.
 //!
 //! Trust boundary: this process is the only trusted execution layer. The webview
 //! is untrusted and may call any registered command with arbitrary arguments, so
@@ -9,12 +9,21 @@
 //! names, event names and error codes. `src/bindings.ts` is generated from this
 //! crate by tauri-specta and must never be edited by hand.
 
+/// Bundle identifier of this build. Drives the app-data directory, the startup
+/// log location and (through [`crate::audit::keys::KEYRING_SERVICE`]) the
+/// keychain service name.
+pub const IDENTIFIER: &str = "com.signet.app";
+/// Bundle identifier of the pre-rename build. Read-only: the startup migration
+/// copies data and keychain entries out of it and never writes back.
+pub const LEGACY_IDENTIFIER: &str = "com.sshai.app";
+
 mod ai;
 mod approval;
 mod audit;
 mod commands;
 mod credentials;
 mod error;
+mod migration;
 mod policy;
 mod settings;
 mod ssh;
@@ -55,8 +64,11 @@ pub struct AppState {
     /// Native-picked local files awaiting an upload token redemption. Paths stay
     /// in this map and never reach the webview (contract §6.7).
     pub local_files: Mutex<ssh::sftp::LocalFiles>,
-    /// In-flight uploads, one per session.
-    pub uploads: Arc<Mutex<ssh::sftp::UploadRegistry>>,
+    /// Native save-dialog targets awaiting a download token redemption. Paths
+    /// stay here and never reach the webview (contract §6.8).
+    pub save_targets: Mutex<ssh::sftp::LocalSaveTargets>,
+    /// In-flight file transfers (upload or download), one per session.
+    pub transfers: Arc<Mutex<ssh::sftp::TransferRegistry>>,
     /// In-memory AI conversations, one per session. Shared with background run
     /// tasks, which outlive the command that started them.
     pub ai: Arc<ai::AiService>,
@@ -74,6 +86,11 @@ impl AppState {
     ///
     /// A failure here is reported by the caller. Host commands must fail closed
     /// when no database exists; nothing may fabricate an empty host list.
+    ///
+    /// The rename migration runs before the database is opened: it must land the
+    /// legacy `sshai.db` (and its audit anchor) before `open_database` creates an
+    /// empty one, otherwise a renamed build would silently present a blank host
+    /// list next to perfectly good data.
     fn open(app: &tauri::AppHandle) -> Result<Self, String> {
         let directory = app
             .path()
@@ -82,7 +99,37 @@ impl AppState {
         std::fs::create_dir_all(&directory)
             .map_err(|error| format!("cannot create app data directory: {error}"))?;
 
-        let path = directory.join("sshai.db");
+        match migration::migrate_all(LEGACY_IDENTIFIER, IDENTIFIER) {
+            Ok(report) => {
+                tracing::info!(%report, "legacy data migration");
+                // The old build stays runnable because nothing is deleted, so say
+                // what is safe to clear instead of clearing it.
+                let leftovers = migration::legacy_leftovers(LEGACY_IDENTIFIER);
+                if let Some(directory) = leftovers.directory {
+                    tracing::info!(
+                        path = %directory.display(),
+                        keychain_entries = leftovers.keychain_accounts.len(),
+                        "legacy data retained; safe to delete by hand once verified"
+                    );
+                }
+            }
+            Err(error) => {
+                // Startup aborts on purpose: opening a fresh database next to a
+                // readable legacy one would look exactly like data loss. The
+                // message names the recovery path, because the user's only other
+                // signal is a window that never appears.
+                return Err(format!(
+                    "cannot migrate legacy data from {LEGACY_IDENTIFIER}: {error}\n\
+                     数据仍完整保留在旧目录中。请确认该目录可读（或暂时移走旧数据库后重试）；\
+                     启动日志位于 {log_hint}",
+                    log_hint = startup_log_path(IDENTIFIER)
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_else(|| "系统数据目录".to_string()),
+                ));
+            }
+        }
+
+        let path = directory.join(migration::DATABASE_FILE);
         let connection = storage::open_database(&path)
             .map_err(|error| format!("cannot open application database: {error}"))?;
 
@@ -107,7 +154,8 @@ impl AppState {
             credentials: Mutex::new(CredentialStore::new()),
             sessions: Arc::new(Mutex::new(SessionRegistry::new())),
             local_files: Mutex::new(ssh::sftp::LocalFiles::new()),
-            uploads: Arc::new(Mutex::new(ssh::sftp::UploadRegistry::new())),
+            save_targets: Mutex::new(ssh::sftp::LocalSaveTargets::new()),
+            transfers: Arc::new(Mutex::new(ssh::sftp::TransferRegistry::new())),
             ai: Arc::new(ai::AiService::new()),
             approvals: Arc::new(approval::ApprovalService::new(Arc::new(
                 approval::native::RfdConfirmer,
@@ -126,7 +174,7 @@ impl AppState {
 fn specta_builder() -> Builder<tauri::Wry> {
     debug_assert_eq!(
         commands::ALL_COMMANDS.len(),
-        35,
+        39,
         "IPC surface drifted from contract.md §6.1"
     );
 
@@ -144,6 +192,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::transfer_pick_local_file,
             commands::upload_start,
             commands::upload_cancel,
+            commands::remote_list_dir,
+            commands::transfer_pick_save_path,
+            commands::download_start,
+            commands::download_cancel,
             commands::sessions_list,
             commands::session_connect,
             commands::session_resolve_host_key,
@@ -258,7 +310,7 @@ pub fn run() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("sshai_lib=info,russh=warn")),
+                .unwrap_or_else(|_| EnvFilter::new("signet_lib=info,russh=warn")),
         )
         .try_init();
 
@@ -267,7 +319,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     export_bindings().expect("failed to export TypeScript bindings");
 
-    tracing::info!("sshai backend starting");
+    tracing::info!("signet backend starting");
 
     let builder = specta_builder();
     let context = tauri::generate_context!();
@@ -293,7 +345,7 @@ pub fn run() {
         if let Some(path) = &log_path {
             append_startup_log(path, &format!("tauri runtime error: {error}"));
         }
-        panic!("error while running SSHAI: {error}");
+        panic!("error while running Signet: {error}");
     }
 }
 
@@ -315,18 +367,18 @@ mod tests {
 
     #[test]
     fn startup_log_path_uses_the_os_data_dir() {
-        let path = startup_log_path("com.sshai.app").expect("path");
+        let path = startup_log_path(IDENTIFIER).expect("path");
         assert_eq!(
             path.file_name().and_then(|name| name.to_str()),
             Some("startup.log")
         );
-        assert!(path.to_string_lossy().contains("com.sshai.app"));
+        assert!(path.to_string_lossy().contains(IDENTIFIER));
     }
 
     #[test]
     fn append_startup_log_creates_and_appends() {
         let directory =
-            std::env::temp_dir().join(format!("sshai-startup-log-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("signet-startup-log-{}", uuid::Uuid::new_v4()));
         let path = directory.join("startup.log");
         append_startup_log(&path, "first");
         append_startup_log(&path, "second");

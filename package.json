@@ -1,8 +1,14 @@
 {
-  "name": "sshai",
+  "name": "signet",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "Human-approved SSH workspace with an AI that can only propose",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22",
+    "pnpm": ">=10"
+  },
   "scripts": {
     "dev": "vite",
     "dev:runtime": "vite --open /runtime.html",

@@ -5086,6 +5086,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "signet"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm 0.10.3",
+ "base64 0.22.1",
+ "futures-util",
+ "hkdf 0.12.4",
+ "hmac 0.12.1",
+ "keyring",
+ "rand",
+ "regex",
+ "reqwest",
+ "rfd",
+ "rusqlite",
+ "russh",
+ "russh-sftp",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "specta",
+ "specta-serde",
+ "specta-typescript",
+ "tauri",
+ "tauri-build",
+ "tauri-specta",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5315,39 +5348,6 @@ dependencies = [
  "signature",
  "ssh-cipher",
  "ssh-encoding",
- "zeroize",
-]
-
-[[package]]
-name = "sshai"
-version = "0.1.0"
-dependencies = [
- "aes-gcm 0.10.3",
- "base64 0.22.1",
- "futures-util",
- "hkdf 0.12.4",
- "hmac 0.12.1",
- "keyring",
- "rand",
- "regex",
- "reqwest",
- "rfd",
- "rusqlite",
- "russh",
- "russh-sftp",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "specta",
- "specta-serde",
- "specta-typescript",
- "tauri",
- "tauri-build",
- "tauri-specta",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "uuid",
  "zeroize",
 ]
 

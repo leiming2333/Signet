@@ -31,7 +31,10 @@ export type IconName =
   | "chevronRight"
   | "close"
   | "sparkle"
-  | "file";
+  | "file"
+  | "folder"
+  | "download"
+  | "arrowUp";
 
 const paths: Record<IconName, string> = {
   host: "M4 5h16v6H4zM4 13h16v6H4zM7.5 8h.01M7.5 16h.01M11 8h6M11 16h6",
@@ -58,6 +61,9 @@ const paths: Record<IconName, string> = {
   close: "M6 6l12 12M18 6L6 18",
   sparkle: "M12 4l1.8 5.2L19 11l-5.2 1.8L12 18l-1.8-5.2L5 11l5.2-1.8z",
   file: "M7 3h7l4 4v14H7zM14 3v4h4",
+  folder: "M3.5 6.5h6l2 2h9v10h-17z",
+  download: "M12 4v10M8 10l4 4 4-4M5 19h14",
+  arrowUp: "M12 19V5M6 11l6-6 6 6",
 };
 
 type Props = Omit<SVGProps<SVGSVGElement>, "name"> & {

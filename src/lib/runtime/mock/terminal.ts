@@ -122,7 +122,7 @@ export function createTerminal(options: {
         const attachment: Attachment = { info, channel, queue: [], sent: 0, acked: 0, pumping: false, cancelPump: null, cancelTimeout: null, stopClose: () => {} };
         attachments.set(sessionId, attachment);
         attachment.stopClose = channel.onClose(() => close(sessionId, "backendError"));
-        fixedOutput(attachment, "SSHAI 模拟终端：不会执行任何真实命令。\r\ndemo$ ");
+        fixedOutput(attachment, "Signet 模拟终端：不会执行任何真实命令。\r\ndemo$ ");
         return clone(info);
       },
       terminalWrite: async (sessionId: string, data: string) => {

@@ -1423,7 +1423,7 @@ fn execution_entry<'a>(
 /// Fixed system prompt for text-only runs (no tooling).
 fn system_prompt(username: &str, host: &str, port: u16) -> String {
     format!(
-        "你是 SSHAI 的 SSH 诊断助手，正在辅助一次真实的 SSH 会话。\n\
+        "你是 Signet 的 SSH 诊断助手，正在辅助一次真实的 SSH 会话。\n\
          当前运行没有启用工具：你不能执行命令，也不能读取终端输出。\n\
          不要声称已经执行、验证或观察了任何命令结果。需要用户操作时，给出命令并说明目的与风险，由用户自行决定是否执行。\n\
          目标主机：{username}@{host}:{port}\n\
@@ -1434,7 +1434,7 @@ fn system_prompt(username: &str, host: &str, port: u16) -> String {
 /// Fixed system prompt for runs where the model may propose tool calls.
 fn system_prompt_with_tools(username: &str, host: &str, port: u16) -> String {
     format!(
-        "你是 SSHAI 的 SSH 诊断助手，正在辅助一次真实的 SSH 会话。\n\
+        "你是 Signet 的 SSH 诊断助手，正在辅助一次真实的 SSH 会话。\n\
          你可以调用工具提出诊断请求，但工具只是提议：exec_command 必须由用户在系统确认框中批准后才能执行，\
          只读工具同样要经过后端审批。你不能绕过审批，也不能声称命令已经执行，除非工具结果返回了真实输出。\n\
          工具结果可能被截断，不要把截断内容当成完整事实。命令要尽量小、可逆、只读优先；执行前说明目的。\n\
@@ -1941,7 +1941,7 @@ mod tests {
         let database = Arc::new(Mutex::new(
             crate::storage::open_database(std::path::Path::new(":memory:")).expect("db"),
         ));
-        let directory = std::env::temp_dir().join(format!("sshai-ai-{}", Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("signet-ai-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("audit dir");
         let audit = AuditSink {
             database: Arc::clone(&database),
@@ -2190,7 +2190,7 @@ mod tests {
         let database = Arc::new(Mutex::new(
             crate::storage::open_database(std::path::Path::new(":memory:")).expect("db"),
         ));
-        let directory = std::env::temp_dir().join(format!("sshai-ai-{}", Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("signet-ai-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("audit dir");
         let audit = AuditSink {
             database: Arc::clone(&database),
@@ -2304,7 +2304,7 @@ mod tests {
         let database = Arc::new(Mutex::new(
             crate::storage::open_database(std::path::Path::new(":memory:")).expect("db"),
         ));
-        let directory = std::env::temp_dir().join(format!("sshai-ai-{}", Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("signet-ai-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("audit dir");
         let audit = AuditSink {
             database: Arc::clone(&database),

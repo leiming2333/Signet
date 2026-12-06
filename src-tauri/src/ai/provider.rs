@@ -298,7 +298,7 @@ pub async fn stream(
 
 /// Fixed prompts for the self-test. They are owned by the backend, so a webview
 /// cannot turn the probe into a channel for arbitrary text to a provider.
-const PROBE_SYSTEM: &str = "你是 SSHAI 的模型连通性自检。收到自检请求后只回复 OK，不要调用工具。";
+const PROBE_SYSTEM: &str = "你是 Signet 的模型连通性自检。收到自检请求后只回复 OK，不要调用工具。";
 const PROBE_USER: &str = "连通性自检";
 /// Reply bytes buffered while streaming; past this the stream is stopped instead
 /// of buffering an unbounded answer.

@@ -43,6 +43,30 @@ export const commands = {
 	uploadStart: (sessionId: string, localToken: string, remotePath: string, overwrite: boolean, progress: Channel<UploadEvent>, options?: InvokeOptions) => __TAURI_INVOKE<UploadInfo>("upload_start", { sessionId, localToken, remotePath, overwrite, progress }, options),
 	/**  Cancels one upload. Idempotent: unknown or already finished ids succeed. */
 	uploadCancel: (transferId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("upload_cancel", { transferId }, options),
+	/**
+	 *  Lists one remote directory (`contract.md` v1.8 §6.8).
+	 * 
+	 *  Read-only and outside the transfer slot: it opens its own short-lived SFTP
+	 *  subsystem, returns metadata only, and writes no audit row.
+	 */
+	remoteListDir: (sessionId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteDirListing>("remote_list_dir", { sessionId, path }, options),
+	/**
+	 *  Opens the native save dialog for a download target.
+	 * 
+	 *  The selected absolute path stays in Rust; the webview only receives a
+	 *  single-use token (`contract.md` v1.8 §6.8). Cancelling returns `null`.
+	 */
+	transferPickSavePath: (suggestedName: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LocalSaveSelection | null>("transfer_pick_save_path", { suggestedName }, options),
+	/**
+	 *  Starts a download to a path previously chosen in the native save dialog.
+	 * 
+	 *  The order mirrors `upload_start` (§6.8): validate the webview-controlled
+	 *  fields, claim the session slot, then consume the one-shot token, so a busy
+	 *  session does not burn the user's choice.
+	 */
+	downloadStart: (sessionId: string, remotePath: string, saveToken: string, progress: Channel<DownloadEvent>, options?: InvokeOptions) => __TAURI_INVOKE<DownloadInfo>("download_start", { sessionId, remotePath, saveToken, progress }, options),
+	/**  Cancels one download. Idempotent: unknown or already finished ids succeed. */
+	downloadCancel: (transferId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("download_cancel", { transferId }, options),
 	sessionsList: (options?: InvokeOptions) => __TAURI_INVOKE<SessionSummary[]>("sessions_list", undefined, options),
 	sessionConnect: (hostId: string, options?: InvokeOptions) => __TAURI_INVOKE<SessionConnectResult>("session_connect", { hostId }, options),
 	sessionResolveHostKey: (challengeId: string, decision: HostKeyDecision, options?: InvokeOptions) => __TAURI_INVOKE<SessionConnectResult>("session_resolve_host_key", { challengeId, decision }, options),
@@ -325,6 +349,28 @@ export type CredentialStatus = {
  */
 export type DetailValue = boolean | number | null | string | null;
 
+/**
+ *  Streamed over the `download_start` channel.
+ * 
+ *  Same shape and ordering rules as [`UploadEvent`], but for the opposite
+ *  direction: data flows from SFTP straight to a local file inside Rust.
+ */
+export type DownloadEvent = { type: "started"; transferId: string; seq: number; at: string; remotePath: string; sizeBytes: number } | { type: "progress"; transferId: string; seq: number; at: string; transferredBytes: number } | { type: "finished"; transferId: string; seq: number; at: string; outcome: DownloadOutcome; transferredBytes: number; error: CommandError | null };
+
+/**  Returned by `download_start` before any bytes are read. */
+export type DownloadInfo = {
+	transferId: string,
+	sessionId: string,
+	/**  Remote path as submitted; `started` carries the canonical path. */
+	remotePath: string,
+	/**  The base name chosen in the save dialog, for display and audit only. */
+	fileName: string,
+	startedAt: string,
+};
+
+/**  Terminal state of one download. Exactly one `finished` event carries it. */
+export type DownloadOutcome = "completed" | "cancelled" | "failed";
+
 export type EffectiveScope = "once" | "conversation" | "none";
 
 /**  Closed set of IPC error codes. Mirrors `contract.md` §4. */
@@ -465,6 +511,15 @@ export type LocalFileSelection = {
 	sizeBytes: number,
 };
 
+/**
+ *  What the native save dialog returns. Like [`LocalFileSelection`], it never
+ *  contains a local path: the path stays in Rust and is redeemed by token.
+ */
+export type LocalSaveSelection = {
+	saveToken: string,
+	fileName: string,
+};
+
 export type NativeConfirmation = "confirmed" | "denied" | "notRequired";
 
 export type ProposalApproval = {
@@ -484,6 +539,34 @@ export type ProposalExecution = {
 };
 
 export type ProposalStatus = "pending" | "pendingConfirmation" | "approved" | "denied" | "expired" | "executing" | "succeeded" | "failed" | "cancelled" | "blocked";
+
+/**  One entry returned by `remote_list_dir`. */
+export type RemoteDirEntry = {
+	/**  Base name only; never contains a path separator. */
+	name: string,
+	/**  Absolute remote path, joined and normalised by the backend. */
+	path: string,
+	kind: RemoteEntryKind,
+	/**  Present for regular files only. Directories and links report `null`. */
+	sizeBytes: number | null,
+	/**  Server-reported mtime as RFC3339, or `null` when unavailable. */
+	modifiedAt: string | null,
+};
+
+/**  Result of one `remote_list_dir` call. */
+export type RemoteDirListing = {
+	sessionId: string,
+	/**  Canonical absolute path the server resolved. */
+	path: string,
+	/**  `null` for the filesystem root. */
+	parentPath: string | null,
+	entries: RemoteDirEntry[],
+	/**  True when more than [`MAX_DIR_ENTRIES`] entries existed. */
+	truncated: boolean,
+};
+
+/**  Directory listing entry kind (`contract.md` v1.8 §5.6). */
+export type RemoteEntryKind = "file" | "directory" | "symlink" | "other";
 
 export type RiskAssessment = {
 	level: RiskLevel,

@@ -1175,7 +1175,7 @@
 }
 
 /* --------------------------------------------------------------------------
-   File upload drawer (contract v1.7 §6.7)
+   File transfer drawer (contract v1.7 §6.7, v1.8 §6.8)
    -------------------------------------------------------------------------- */
 
 .transfer-panel {
@@ -1187,6 +1187,45 @@
   border-top: 1px solid var(--border-subtle);
   overflow-y: auto;
   max-height: 46%;
+}
+
+.transfer-tabs {
+  display: flex;
+  gap: 2px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.transfer-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 9px;
+  color: var(--text-3);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+}
+
+.transfer-tab:hover {
+  color: var(--text-1);
+}
+
+.transfer-tab.is-active {
+  color: var(--text-1);
+  border-bottom-color: var(--accent);
+}
+
+.transfer-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.transfer-tab-panel {
+  display: grid;
+  gap: var(--sp-2);
+  min-width: 0;
 }
 
 .transfer-empty {
@@ -1324,6 +1363,292 @@
 
 .transfer-alert {
   margin: 0;
+}
+
+.browse-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+}
+
+.browse-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 3px 6px;
+}
+
+.browse-item + .browse-item {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.browse-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  color: var(--text-1);
+  background: none;
+  border: 0;
+  font-size: var(--fs-xs);
+  text-align: left;
+}
+
+button.browse-entry {
+  cursor: pointer;
+}
+
+button.browse-entry:hover {
+  color: var(--accent);
+}
+
+button.browse-entry:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+
+button.browse-entry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  border-radius: var(--r-sm);
+}
+
+.browse-entry .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browse-meta {
+  flex: 0 0 auto;
+  color: var(--text-4);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------------------------
+   Remote directory tree (contract v1.8 §6.8)
+   -------------------------------------------------------------------------- */
+
+.transfer-viewswitch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 1px;
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+
+.transfer-view {
+  padding: 3px 9px;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: calc(var(--r-sm) - 1px);
+  font-size: var(--fs-2xs);
+  cursor: pointer;
+}
+
+.transfer-view:hover {
+  color: var(--text-1);
+}
+
+.transfer-view.is-active {
+  color: var(--text-1);
+  background: var(--surface-3);
+}
+
+.transfer-view:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.remote-tree {
+  display: grid;
+  gap: var(--sp-2);
+  min-height: 0;
+}
+
+.remote-tree-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+
+.remote-tree-root {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: var(--fs-2xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-tree-actions {
+  flex: 0 0 auto;
+}
+
+.remote-tree-grid {
+  max-height: 260px;
+  overflow: auto;
+  background: var(--surface-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  /*
+    A shared column template is what makes this a real table: every row is its
+    own grid, so the tracks must be identical or columns drift per row.
+  */
+  --tree-cols: minmax(160px, 1fr) 56px 76px 118px 76px;
+}
+
+.remote-tree-head,
+.remote-tree-row {
+  display: grid;
+  grid-template-columns: var(--tree-cols);
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 3px 8px;
+}
+
+.remote-tree-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: var(--text-4);
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-2xs);
+  letter-spacing: 0.03em;
+}
+
+.remote-tree-row + .remote-tree-row,
+.remote-tree-row-group + .remote-tree-row-group {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.remote-tree-row {
+  font-size: var(--fs-xs);
+}
+
+.remote-tree-row:hover {
+  background: var(--surface-2);
+}
+
+.remote-tree-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.remote-tree-name .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-tree-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: var(--r-xs);
+  cursor: pointer;
+}
+
+.remote-tree-toggle:hover {
+  color: var(--accent);
+  background: var(--surface-3);
+}
+
+.remote-tree-toggle:disabled {
+  color: var(--text-4);
+  cursor: default;
+}
+
+.remote-tree-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.remote-tree-caret {
+  transition: transform 120ms ease;
+}
+
+.remote-tree-caret.is-open {
+  transform: rotate(90deg);
+}
+
+/* Keeps file rows aligned with sibling directories that have a caret. */
+.remote-tree-spacer {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.remote-tree-kind,
+.remote-tree-time {
+  color: var(--text-4);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+
+.remote-tree-num {
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.remote-tree-op {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.remote-tree-branch-note,
+.remote-tree-branch-error {
+  padding-top: 2px;
+  padding-bottom: 4px;
+  font-size: var(--fs-2xs);
+}
+
+.remote-tree-branch-note {
+  color: var(--text-4);
+}
+
+.remote-tree-branch-error {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--warn);
+}
+
+@media (max-width: 720px) {
+  .remote-tree-grid {
+    --tree-cols: minmax(120px, 1fr) 44px 64px 76px;
+  }
+  .remote-tree-time {
+    display: none;
+  }
 }
 
 /* --------------------------------------------------------------------------

@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { UploadEvent } from "../../bindings";
+import type { DownloadEvent, UploadEvent } from "../../bindings";
 import { connected, mockRuntime } from "../../test/runtime-helpers";
 import type { MockRuntime } from "./mock";
 
 /**
- * Upload flow against the in-memory adapter (`contract.md` §6.7, §8.3).
+ * Upload, download and directory browsing against the in-memory adapter
+ * (`contract.md` §6.7, §6.8, §8.3).
  *
  * The mock never reads a real file and never writes anything; these tests only
  * assert the protocol shape: token single-use, one transfer per session, seq
@@ -209,5 +210,238 @@ describe("mock uploads", () => {
         runtime.client.channels.upload(() => {}),
       ),
     ).rejects.toMatchObject({ code: "notConnected" });
+  });
+});
+
+describe("mock browsing and downloads", () => {
+  let runtime: MockRuntime;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    runtime = mockRuntime();
+  });
+  afterEach(() => {
+    runtime.client.dispose();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
+
+  async function download(
+    sessionId: string,
+    remotePath = "/home/demo/notes.txt",
+    suggestedName: string | null = "notes.txt",
+  ) {
+    const selection = await runtime.client.commands.transferPickSavePath(suggestedName);
+    if (!selection) throw new Error("mock must return a save selection");
+    const events: DownloadEvent[] = [];
+    const channel = runtime.client.channels.download((event) => events.push(event));
+    const info = await runtime.client.commands.downloadStart(
+      sessionId,
+      remotePath,
+      selection.saveToken,
+      channel,
+    );
+    return { selection, events, channel, info };
+  }
+
+  async function upload(sessionId: string) {
+    const selection = await runtime.client.commands.transferPickLocalFile();
+    if (!selection) throw new Error("mock must return a selection");
+    const channel = runtime.client.channels.upload(() => {});
+    const info = await runtime.client.commands.uploadStart(
+      sessionId,
+      selection.localToken,
+      "~/uploads/mock-upload.bin",
+      false,
+      channel,
+    );
+    return { selection, info, channel };
+  }
+
+  it("lists a directory with entries in contract order and writes no audit", async () => {
+    const { session } = await connected(runtime);
+
+    const listing = await runtime.client.commands.remoteListDir(session.sessionId, "~");
+
+    expect(listing.path).toBe("/home/demo");
+    expect(listing.parentPath).toBe("/home");
+    expect(listing.truncated).toBe(false);
+    expect(listing.entries.map((entry) => entry.name)).toEqual([
+      "documents",
+      "logs",
+      "backup.tar",
+      "deploy.sh",
+      "notes.txt",
+    ]);
+    expect(listing.entries[0]).toMatchObject({
+      kind: "directory",
+      sizeBytes: null,
+      path: "/home/demo/documents",
+    });
+    expect(listing.entries[4]).toMatchObject({
+      kind: "file",
+      sizeBytes: 1200,
+      path: "/home/demo/notes.txt",
+    });
+    // Browsing is metadata-only: no proposal, approval or transfer audit row.
+    expect((await runtime.client.commands.auditList({ kind: "fileTransfer" })).entries).toHaveLength(
+      0,
+    );
+  });
+
+  it("rejects directory paths the backend would reject", async () => {
+    const { session } = await connected(runtime);
+    for (const bad of ["", "relative", "~user", "a\0b"]) {
+      await expect(
+        runtime.client.commands.remoteListDir(session.sessionId, bad),
+      ).rejects.toMatchObject({ code: "invalidArgument" });
+    }
+    await expect(
+      runtime.client.commands.remoteListDir(session.sessionId, "/missing"),
+    ).rejects.toMatchObject({ code: "remotePathDenied" });
+    // A file is not a directory.
+    await expect(
+      runtime.client.commands.remoteListDir(session.sessionId, "/home/demo/notes.txt"),
+    ).rejects.toMatchObject({ code: "remotePathDenied" });
+  });
+
+  it("keeps browsing available while an upload owns the session slot", async () => {
+    const { session } = await connected(runtime);
+    await upload(session.sessionId);
+
+    const listing = await runtime.client.commands.remoteListDir(
+      session.sessionId,
+      "/home/demo/logs",
+    );
+    expect(listing.entries.map((entry) => entry.name)).toEqual(["app.log", "error.log"]);
+
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+
+  it("streams a download and audits the direction as readFile", async () => {
+    const { session } = await connected(runtime);
+    const { events } = await download(session.sessionId);
+
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(events[0]).toMatchObject({
+      type: "started",
+      remotePath: "/home/demo/notes.txt",
+      sizeBytes: 1200,
+    });
+    expect(events.at(-1)?.type).toBe("finished");
+    expect(events.filter((event) => event.type === "finished")).toHaveLength(1);
+    events.forEach((event, index) => expect(event.seq).toBe(index + 1));
+    const finished = events.at(-1) as Extract<DownloadEvent, { type: "finished" }>;
+    expect(finished.outcome).toBe("completed");
+    expect(finished.transferredBytes).toBe(1200);
+
+    const entries = (await runtime.client.commands.auditList({ kind: "fileTransfer" })).entries;
+    expect(entries.map((entry) => entry.outcome)).toEqual(["transferred", "started"]);
+    expect(entries[1].command).toBe("/home/demo/notes.txt -> notes.txt");
+    expect(entries[1].capabilities).toEqual(["readFile"]);
+    expect((await runtime.client.commands.auditList({ kind: "approval" })).entries).toHaveLength(0);
+    expect((await runtime.client.commands.auditList({ kind: "proposal" })).entries).toHaveLength(0);
+  });
+
+  it("consumes a save token once and validates the suggested name", async () => {
+    const { session } = await connected(runtime);
+    const { selection } = await download(session.sessionId);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    await expect(
+      runtime.client.commands.downloadStart(
+        session.sessionId,
+        "/home/demo/notes.txt",
+        selection.saveToken,
+        runtime.client.channels.download(() => {}),
+      ),
+    ).rejects.toMatchObject({ code: "invalidArgument" });
+
+    for (const bad of ["a/b", "a\\b", ".", "..", "a\nb"]) {
+      await expect(runtime.client.commands.transferPickSavePath(bad)).rejects.toMatchObject({
+        code: "invalidArgument",
+      });
+    }
+  });
+
+  it("shares one session slot between upload and download", async () => {
+    const { session } = await connected(runtime);
+    await upload(session.sessionId);
+    const pending = await runtime.client.commands.transferPickSavePath("notes.txt");
+
+    // The download is refused while the upload runs, and the token survives.
+    await expect(
+      runtime.client.commands.downloadStart(
+        session.sessionId,
+        "/home/demo/notes.txt",
+        pending!.saveToken,
+        runtime.client.channels.download(() => {}),
+      ),
+    ).rejects.toMatchObject({ code: "transferBusy" });
+
+    await vi.advanceTimersByTimeAsync(2000);
+    const info = await runtime.client.commands.downloadStart(
+      session.sessionId,
+      "/home/demo/notes.txt",
+      pending!.saveToken,
+      runtime.client.channels.download(() => {}),
+    );
+    expect(info.fileName).toBe("notes.txt");
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+
+  it("refuses a download to a directory or a missing file", async () => {
+    const { session } = await connected(runtime);
+    for (const path of ["/home/demo", "/home/demo/missing.bin"]) {
+      const selection = await runtime.client.commands.transferPickSavePath("out.bin");
+      await expect(
+        runtime.client.commands.downloadStart(
+          session.sessionId,
+          path,
+          selection!.saveToken,
+          runtime.client.channels.download(() => {}),
+        ),
+      ).rejects.toMatchObject({ code: "remotePathDenied" });
+    }
+  });
+
+  it("cancels a download at the next tick exactly once", async () => {
+    const { session } = await connected(runtime);
+    const { events, info } = await download(
+      session.sessionId,
+      "/home/demo/backup.tar",
+      "backup.tar",
+    );
+    await vi.advanceTimersByTimeAsync(80);
+
+    await runtime.client.commands.downloadCancel(info.transferId);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const finished = events.filter(
+      (event): event is Extract<DownloadEvent, { type: "finished" }> => event.type === "finished",
+    );
+    expect(finished).toHaveLength(1);
+    expect(finished[0].outcome).toBe("cancelled");
+    await expect(runtime.client.commands.downloadCancel(info.transferId)).resolves.toBeNull();
+    await expect(runtime.client.commands.downloadCancel("missing")).resolves.toBeNull();
+  });
+
+  it("cancels the download when the session goes away", async () => {
+    const { session } = await connected(runtime);
+    const { events } = await download(session.sessionId, "/home/demo/backup.tar", "backup.tar");
+    await vi.advanceTimersByTimeAsync(80);
+
+    await runtime.client.commands.sessionClose(session.sessionId);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    const finished = events.filter(
+      (event): event is Extract<DownloadEvent, { type: "finished" }> => event.type === "finished",
+    );
+    expect(finished).toHaveLength(1);
+    expect(finished[0].outcome).toBe("cancelled");
+
+    const entries = (await runtime.client.commands.auditList({ kind: "fileTransfer" })).entries;
+    expect(entries[0].outcome).toBe("cancelled");
+    expect(entries.some((entry) => entry.outcome === "started")).toBe(true);
   });
 });

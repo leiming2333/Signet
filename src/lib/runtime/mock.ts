@@ -1,4 +1,4 @@
-import type { AiEvent, AuditAppendedEvent, SessionStatusEvent, TerminalClosedEvent, UploadEvent } from "../../bindings";
+import type { AiEvent, AuditAppendedEvent, DownloadEvent, SessionStatusEvent, TerminalClosedEvent, UploadEvent } from "../../bindings";
 import { commandError } from "../errors";
 import { orderedAiReceiver } from "./ai-sequence";
 import { createLocalChannel, type ChannelController } from "./channels";
@@ -24,7 +24,13 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
   const terminalChannels = new WeakMap<RuntimeChannel<ArrayBuffer>, ChannelController<ArrayBuffer>>();
   const aiChannels = new WeakMap<RuntimeChannel<AiEvent>, ChannelController<AiEvent>>();
   const uploadChannels = new WeakMap<RuntimeChannel<UploadEvent>, ChannelController<UploadEvent>>();
-  const openChannels = new Set<RuntimeChannel<ArrayBuffer> | RuntimeChannel<AiEvent> | RuntimeChannel<UploadEvent>>();
+  const downloadChannels = new WeakMap<RuntimeChannel<DownloadEvent>, ChannelController<DownloadEvent>>();
+  const openChannels = new Set<
+    | RuntimeChannel<ArrayBuffer>
+    | RuntimeChannel<AiEvent>
+    | RuntimeChannel<UploadEvent>
+    | RuntimeChannel<DownloadEvent>
+  >();
   let disposed = false;
   let sessions: MockSessions;
   let terminal: MockTerminal;
@@ -44,7 +50,7 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
     invalidate: (sessionId, reason) => {
       terminal?.close(sessionId, reason === "replaced" ? "replaced" : reason === "closed" ? "userDetach" : "connectionLost");
       agent?.invalidate(sessionId, reason);
-      // An upload cannot outlive its transport (§5.6), so it is cancelled.
+      // A transfer cannot outlive its transport (§5.6), so it is cancelled.
       transfers?.cancelSession(sessionId);
     },
   });
@@ -63,7 +69,8 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
     sessions,
     audit,
     scheduler,
-    channel: (handle) => requireChannel(uploadChannels, handle),
+    uploadChannel: (handle) => requireChannel(uploadChannels, handle),
+    downloadChannel: (handle) => requireChannel(downloadChannels, handle),
   });
 
   const handlers = {
@@ -110,6 +117,14 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
         if (disposed) throw commandError("unavailable", true);
         const channel = createLocalChannel(handler);
         uploadChannels.set(channel.handle, channel);
+        openChannels.add(channel.handle);
+        channel.onClose(() => openChannels.delete(channel.handle));
+        return channel.handle;
+      },
+      download(handler) {
+        if (disposed) throw commandError("unavailable", true);
+        const channel = createLocalChannel(handler);
+        downloadChannels.set(channel.handle, channel);
         openChannels.add(channel.handle);
         channel.onClose(() => openChannels.delete(channel.handle));
         return channel.handle;

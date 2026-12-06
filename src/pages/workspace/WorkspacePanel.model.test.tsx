@@ -53,7 +53,7 @@ describe("WorkspacePanel model picker", () => {
 
     // Discovery succeeded in the mock, so this is a select.
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("sshai-mock"));
+    await waitFor(() => expect(picker.value).toBe("signet-mock"));
 
     await user.selectOptions(picker, "qwen2.5-coder:7b");
 
@@ -64,7 +64,7 @@ describe("WorkspacePanel model picker", () => {
 
     // The saved default is untouched: that is the whole point of v1.5.
     const stored = await runtime!.client.commands.settingsGet();
-    expect(stored.llm.model).toBe("sshai-mock");
+    expect(stored.llm.model).toBe("signet-mock");
   });
 
   it("sends the session model with the run and leaves the default alone", async () => {
@@ -72,7 +72,7 @@ describe("WorkspacePanel model picker", () => {
     await connectedPanel();
 
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("sshai-mock"));
+    await waitFor(() => expect(picker.value).toBe("signet-mock"));
     await user.selectOptions(picker, "qwen2.5-coder:7b");
 
     const send = vi.spyOn(runtime!.client.commands, "aiSendMessage");
@@ -83,7 +83,7 @@ describe("WorkspacePanel model picker", () => {
     await waitFor(() => expect(send).toHaveBeenCalled());
     expect(send.mock.calls[0]![3]).toBe("qwen2.5-coder:7b");
     const stored = await runtime!.client.commands.settingsGet();
-    expect(stored.llm.model).toBe("sshai-mock");
+    expect(stored.llm.model).toBe("signet-mock");
   });
 
   it("writes the saved default only when explicitly promoted", async () => {
@@ -91,7 +91,7 @@ describe("WorkspacePanel model picker", () => {
     await connectedPanel();
 
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("sshai-mock"));
+    await waitFor(() => expect(picker.value).toBe("signet-mock"));
     await user.selectOptions(picker, "qwen2.5-coder:7b");
     await user.click(screen.getByRole("button", { name: "设为默认" }));
 
@@ -151,7 +151,7 @@ describe("WorkspacePanel model picker", () => {
     await connectedPanel();
 
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("sshai-mock"));
+    await waitFor(() => expect(picker.value).toBe("signet-mock"));
 
     // Only the promotion path writes settings, so that is what is made to fail.
     vi.spyOn(runtime!.client.commands, "settingsUpdateLlm").mockRejectedValue(
@@ -166,7 +166,7 @@ describe("WorkspacePanel model picker", () => {
     await waitFor(() => expect(picker.value).toBe("llama3.1:8b"));
     await waitFor(async () => {
       const stored = await runtime!.client.commands.settingsGet();
-      expect(stored.llm.model).toBe("sshai-mock");
+      expect(stored.llm.model).toBe("signet-mock");
     });
     expect(screen.queryByText(/保存为默认模型/)).not.toBeInTheDocument();
   });

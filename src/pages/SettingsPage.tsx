@@ -511,7 +511,7 @@ export default function SettingsPage() {
           </div>
 
           <p className="dialog-note" role="note">
-            远端模型的使用会产生数据外发。SSHAI 不会默认开启遥测；对话内容会发送给所选提供方，工具调用仍需逐项审批，执行结果在回填模型前脱敏。
+            远端模型的使用会产生数据外发。Signet 不会默认开启遥测；对话内容会发送给所选提供方，工具调用仍需逐项审批，执行结果在回填模型前脱敏。
           </p>
         </section>
 

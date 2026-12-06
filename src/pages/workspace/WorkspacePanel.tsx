@@ -243,10 +243,16 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
                 type="button"
                 className="ghost-button small"
                 aria-expanded={transferOpen}
-                onClick={() => setTransferOpen((open) => !open)}
+                onClick={() => {
+                  // The drawer now opens on the browser tab, so load `~` the
+                  // first time it is shown. A live transfer is unaffected:
+                  // browsing does not claim the session slot.
+                  if (!transferOpen) transfer.ensureBrowse();
+                  setTransferOpen(!transferOpen);
+                }}
               >
                 <Icon name="file" size={13} />
-                文件上传
+                文件传输
               </button>
             </div>
           </header>
@@ -281,29 +287,71 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
 
           {/*
             The drawer sits inside the terminal pane so the AI pane keeps its
-            width. It is collapsed by default: an upload is an occasional action,
-            while the terminal is the primary surface.
+            width. It is collapsed by default: transferring files is occasional,
+            while the terminal is the primary surface. Browsing and uploading
+            share one drawer but not one backend slot: only transfers claim the
+            session slot.
           */}
           {transferOpen && (
             <TransferPanel
               connected={phase === "connected"}
               busy={busy}
-              phase={transfer.phase}
-              selection={transfer.selection}
-              info={transfer.info}
-              remotePath={transfer.remotePath}
-              overwrite={transfer.overwrite}
-              transferredBytes={transfer.transferredBytes}
-              percent={transfer.percent}
-              outcome={transfer.outcome}
-              error={transfer.error}
-              canPick={transfer.canPick}
-              canStart={transfer.canStart}
-              onPick={() => void transfer.pick()}
-              onRemotePathChange={transfer.setRemotePath}
-              onOverwriteChange={transfer.setOverwrite}
-              onStart={() => void transfer.start()}
-              onCancel={() => void transfer.cancel()}
+              upload={{
+                phase: transfer.phase,
+                selection: transfer.selection,
+                info: transfer.info,
+                remotePath: transfer.remotePath,
+                overwrite: transfer.overwrite,
+                transferredBytes: transfer.transferredBytes,
+                percent: transfer.percent,
+                outcome: transfer.outcome,
+                error: transfer.error,
+                canPick: transfer.canPick,
+                canStart: transfer.canStart,
+                onPick: () => void transfer.pick(),
+                onRemotePathChange: transfer.setRemotePath,
+                onOverwriteChange: transfer.setOverwrite,
+                onStart: () => void transfer.start(),
+                onCancel: () => void transfer.cancel(),
+              }}
+              browse={{
+                path: transfer.browsePath,
+                listing: transfer.listing,
+                loading: transfer.browseLoading,
+                error: transfer.browseError,
+                canBrowse: transfer.canBrowse,
+                onPathChange: transfer.setBrowsePath,
+                onSubmit: () => void transfer.openDirectory(transfer.browsePath),
+                onRefresh: transfer.refreshDirectory,
+                onParent: transfer.goToParent,
+                onOpenEntry: transfer.openEntry,
+                onDownload: (entry) =>
+                  void transfer.startDownload(entry.path, entry.name),
+                tree: {
+                  root: transfer.treeRoot,
+                  children: transfer.treeChildren,
+                  loading: transfer.treeLoading,
+                  errors: transfer.treeErrors,
+                  expanded: transfer.treeExpanded,
+                },
+                onOpenTree: transfer.openTree,
+                onToggleTree: transfer.toggleTreeNode,
+                onRefreshTree: (path) => void transfer.refreshTreeNode(path),
+                onOpenInList: (path) => void transfer.openDirectory(path),
+              }}
+              download={{
+                phase: transfer.downloadPhase,
+                save: transfer.downloadSave,
+                info: transfer.downloadInfo,
+                path: transfer.downloadPath,
+                totalBytes: transfer.downloadTotalBytes,
+                transferredBytes: transfer.downloadBytes,
+                percent: transfer.downloadPercent,
+                outcome: transfer.downloadOutcome,
+                error: transfer.downloadError,
+                canDownload: transfer.canDownload,
+                onCancel: () => void transfer.cancelDownload(),
+              }}
             />
           )}
         </section>

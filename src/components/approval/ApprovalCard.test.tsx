@@ -41,7 +41,7 @@ function proposal(overrides: Partial<CommandProposal> = {}): CommandProposal {
     sessionId: "opaque-session",
     hostId: host.hostId,
     tool: "execCommand",
-    command: "sudo rm -rf /var/lib/sshai-demo",
+    command: "sudo rm -rf /var/lib/signet-demo",
     purpose: "演示不可逆数据删除",
     risk: risk(),
     status: "pending",

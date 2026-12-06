@@ -16,10 +16,21 @@ use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
-/// Keychain identifiers fixed by the contract.
-pub const KEYRING_SERVICE: &str = "com.sshai.app";
+/// Keychain service name for every Signet secret (audit master key, host
+/// credentials, LLM API key).
+///
+/// This is an *address*, not key material: the legacy `com.sshai.app` service is
+/// read once by [`crate::migration`] and copied here, so existing secrets keep
+/// working after the rename.
+pub const KEYRING_SERVICE: &str = "com.signet.app";
+/// Service name used by the pre-rename `SSHAI` build. Read-only: the migration
+/// copies from here and never deletes the original.
+pub const LEGACY_KEYRING_SERVICE: &str = "com.sshai.app";
 pub const KEYRING_ACCOUNT: &str = "audit-master-v1";
 
+// Frozen HKDF `info` strings. They bind the master key to the two derived
+// purpose keys; changing them re-derives different keys and makes every existing
+// audit row unverifiable. Product renaming must not touch these.
 const CHAIN_INFO: &[u8] = b"sshai-audit-chain-v1";
 const COMMAND_INFO: &[u8] = b"sshai-audit-command-v1";
 

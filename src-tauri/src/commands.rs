@@ -33,7 +33,10 @@ use crate::types::sessions::{
 };
 use crate::types::settings::{AppSettings, LlmModelCatalog, LlmSettingsInput, LlmTestResult};
 use crate::types::terminal::{RawTerminalChunk, TerminalInfo};
-use crate::types::transfer::{LocalFileSelection, UploadEvent, UploadInfo};
+use crate::types::transfer::{
+    DownloadEvent, DownloadInfo, LocalFileSelection, LocalSaveSelection, RemoteDirListing,
+    UploadEvent, UploadInfo,
+};
 use crate::AppState;
 
 /// Every command registered with Tauri, in contract order.
@@ -53,6 +56,10 @@ pub const ALL_COMMANDS: &[&str] = &[
     "transfer_pick_local_file",
     "upload_start",
     "upload_cancel",
+    "remote_list_dir",
+    "transfer_pick_save_path",
+    "download_start",
+    "download_cancel",
     "sessions_list",
     "session_connect",
     "session_resolve_host_key",
@@ -96,7 +103,7 @@ fn storage_error(error: StorageError) -> CommandError {
         )
         .with_field(field),
         StorageError::UnsupportedSchema(_) => {
-            CommandError::internal("本地数据版本高于当前程序支持的版本，请更新 SSHAI 后重试。")
+            CommandError::internal("本地数据版本高于当前程序支持的版本，请更新 Signet 后重试。")
         }
         // Deliberately opaque: no path, no SQL, no stack.
         StorageError::Sqlite(_) => CommandError::internal("读取本地主机数据时出错。"),
@@ -302,10 +309,10 @@ pub async fn hosts_delete(host_id: String, state: State<'_, AppState>) -> Result
             sessions.drop_challenges_for_host(&host_id);
             sessions.remove_sessions_for_host(&host_id)
         };
-        // Deleting the host removes its sessions, so their in-flight uploads,
+        // Deleting the host removes its sessions, so their in-flight transfers,
         // conversations, pending proposals and scope grants go too.
         for session_id in removed {
-            crate::ssh::sftp::cancel_session_upload(&state.uploads, &session_id);
+            crate::ssh::sftp::cancel_session_transfer(&state.transfers, &session_id);
             state.ai.drop_session(&session_id);
             state.approvals.clear_session(&session_id);
         }
@@ -438,6 +445,31 @@ async fn pick_file_owned(
     app: &tauri::AppHandle,
     build: impl FnOnce() -> rfd::FileDialog + Send + 'static,
 ) -> Result<Option<std::path::PathBuf>, CommandError> {
+    pick_owned(app, build, DialogMode::Open).await
+}
+
+/// Native save dialog, with the same Windows handling as [`pick_file_owned`].
+///
+/// `rfd` chooses between "open" and "save" inside the blocking call, so the
+/// shared helper has to be told which one to run on its dedicated thread.
+async fn pick_save_owned(
+    app: &tauri::AppHandle,
+    build: impl FnOnce() -> rfd::FileDialog + Send + 'static,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    pick_owned(app, build, DialogMode::Save).await
+}
+
+#[derive(Clone, Copy)]
+enum DialogMode {
+    Open,
+    Save,
+}
+
+async fn pick_owned(
+    app: &tauri::AppHandle,
+    build: impl FnOnce() -> rfd::FileDialog + Send + 'static,
+    mode: DialogMode,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
     let parent = app.get_webview_window("main");
     if parent.is_none() {
         // Without a parent the dialog is unowned and can open behind the app;
@@ -447,7 +479,7 @@ async fn pick_file_owned(
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     std::thread::Builder::new()
-        .name("sshai-file-dialog".to_string())
+        .name("signet-file-dialog".to_string())
         .spawn(move || {
             let started = std::time::Instant::now();
             let mut dialog = build();
@@ -457,7 +489,10 @@ async fn pick_file_owned(
             // Logged before the call so a crash inside the dialog is still
             // attributable, and after it so the duration classifies the result.
             tracing::info!("native file dialog opening");
-            let picked = dialog.pick_file();
+            let picked = match mode {
+                DialogMode::Open => dialog.pick_file(),
+                DialogMode::Save => dialog.save_file(),
+            };
             tracing::info!(
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 picked = picked.is_some(),
@@ -474,7 +509,7 @@ async fn pick_file_owned(
         CommandError::new(ErrorCode::Unavailable, "文件选择框异常关闭，请稍后重试。")
     })?;
 
-    classify_pick_result(picked, elapsed)
+    classify_pick_result(picked, elapsed, mode)
 }
 
 /// Decides what a finished picker call means.
@@ -484,6 +519,7 @@ async fn pick_file_owned(
 fn classify_pick_result(
     picked: Option<std::path::PathBuf>,
     elapsed: std::time::Duration,
+    mode: DialogMode,
 ) -> Result<Option<std::path::PathBuf>, CommandError> {
     match picked {
         Some(path) => Ok(Some(path)),
@@ -492,10 +528,14 @@ fn classify_pick_result(
                 elapsed_ms = elapsed.as_millis() as u64,
                 "native file dialog closed without user interaction; treating as unavailable"
             );
-            Err(CommandError::new(
-                ErrorCode::Unavailable,
-                "文件选择框没有打开，请重试；仍失败时请手动填写路径。",
-            ))
+            // The upload/open dialog has a manual fallback elsewhere (the key
+            // path field); a download target does not, because the webview must
+            // never submit a local path. Do not promise one.
+            let message = match mode {
+                DialogMode::Open => "文件选择框没有打开，请重试；仍失败时请手动填写路径。",
+                DialogMode::Save => "保存位置选择框没有打开，请重试。",
+            };
+            Err(CommandError::new(ErrorCode::Unavailable, message))
         }
         // A real Cancel: not an error.
         None => Ok(None),
@@ -802,10 +842,10 @@ pub async fn session_connect(
         if session_state == SessionState::Connected {
             return Ok(SessionConnectResult::Connected { session: info });
         }
-        // A stale entry can still own an upload task. Flag it before the session
+        // A stale entry can still own a transfer task. Flag it before the session
         // is removed so the task reports `cancelled`, not a delayed failure
         // (§5.6). The replacement session gets a new id, so no slot is reused.
-        crate::ssh::sftp::cancel_session_upload(&state.uploads, &info.session_id);
+        crate::ssh::sftp::cancel_session_transfer(&state.transfers, &info.session_id);
         crate::ssh::terminal::close_terminal_for_session(
             &state.app,
             &info.session_id,
@@ -973,7 +1013,7 @@ pub async fn session_close(
     // An upload cannot outlive its session: flag it before the transport entry
     // disappears so the task reports `finished(cancelled)` at the next chunk
     // boundary (§5.6). This also releases the one-upload slot once it stops.
-    crate::ssh::sftp::cancel_session_upload(&state.uploads, &session_id);
+    crate::ssh::sftp::cancel_session_transfer(&state.transfers, &session_id);
 
     // Retire the PTY first so its reader task stops before the transport drops,
     // and the user gets one `terminal-closed` with the real reason.
@@ -1063,7 +1103,7 @@ pub async fn session_reconnect(
     // The old session is about to be replaced, so its upload must stop as
     // `cancelled` instead of writing to a transport the user can no longer see
     // (§5.6). Flag it before the PTY/transport teardown.
-    crate::ssh::sftp::cancel_session_upload(&state.uploads, &session_id);
+    crate::ssh::sftp::cancel_session_transfer(&state.transfers, &session_id);
 
     // Retire the old session and its PTY before touching the network.
     crate::ssh::session_status::emit(
@@ -1390,7 +1430,7 @@ pub async fn terminal_detach(
     Ok(())
 }
 
-// --- File upload (contract §6.7, v1.7) -------------------------------------
+// --- File transfer (contract §6.7, §6.8, v1.7 / v1.8) ----------------------
 
 /// Opens the native file picker for an upload.
 ///
@@ -1455,11 +1495,11 @@ pub async fn upload_start(
     // no reason.
     let transfer_id = uuid::Uuid::new_v4().to_string();
     let handle = {
-        let mut uploads = state
-            .uploads
+        let mut transfers = state
+            .transfers
             .lock()
             .map_err(|_| CommandError::internal("文件传输状态当前不可用。"))?;
-        uploads.begin(&session_id, &transfer_id)?
+        transfers.begin(&session_id, &transfer_id)?
     };
 
     let picked = match state
@@ -1471,8 +1511,8 @@ pub async fn upload_start(
         Ok(picked) => picked,
         Err(error) => {
             // Release the slot we just claimed so the failure leaves no trace.
-            if let Ok(mut uploads) = state.uploads.lock() {
-                uploads.finish(&session_id, &transfer_id);
+            if let Ok(mut transfers) = state.transfers.lock() {
+                transfers.finish(&session_id, &transfer_id);
             }
             return Err(error);
         }
@@ -1502,6 +1542,7 @@ pub async fn upload_start(
         &host_id,
         &crate::ssh::sftp::describe(&info),
         crate::types::audit::AuditOutcome::Started,
+        crate::types::approval::CapabilityTag::WriteFile,
         None,
         None,
     );
@@ -1509,7 +1550,7 @@ pub async fn upload_start(
     spawn_upload(
         transport,
         state.app.clone(),
-        Arc::clone(&state.uploads),
+        Arc::clone(&state.transfers),
         handle,
         picked,
         info.clone(),
@@ -1529,21 +1570,191 @@ pub async fn upload_cancel(
     transfer_id: String,
     state: State<'_, AppState>,
 ) -> Result<(), CommandError> {
-    let mut uploads = state
-        .uploads
+    let mut transfers = state
+        .transfers
         .lock()
         .map_err(|_| CommandError::internal("文件传输状态当前不可用。"))?;
-    uploads.cancel(&transfer_id);
+    transfers.cancel(&transfer_id);
+    Ok(())
+}
+
+/// Lists one remote directory (`contract.md` v1.8 §6.8).
+///
+/// Read-only and outside the transfer slot: it opens its own short-lived SFTP
+/// subsystem, returns metadata only, and writes no audit row.
+#[tauri::command]
+#[specta::specta]
+pub async fn remote_list_dir(
+    session_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<RemoteDirListing, CommandError> {
+    crate::types::transfer::validate_remote_dir_path(&path)?;
+    let transport = crate::ssh::sftp::transport_for(&state.sessions, &session_id)?;
+    let sftp = {
+        let guard = transport.lock().await;
+        crate::ssh::sftp::open_subsystem(&guard).await?
+    };
+    let listing = crate::ssh::sftp::list_directory(&sftp, &session_id, &path).await;
+    // The SSH transport itself stays open for the PTY and AI tools.
+    let _ = sftp.close().await;
+    listing
+}
+
+/// Opens the native save dialog for a download target.
+///
+/// The selected absolute path stays in Rust; the webview only receives a
+/// single-use token (`contract.md` v1.8 §6.8). Cancelling returns `null`.
+#[tauri::command]
+#[specta::specta]
+pub async fn transfer_pick_save_path(
+    suggested_name: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Option<LocalSaveSelection>, CommandError> {
+    let suggestion = suggested_name.unwrap_or_default();
+    crate::types::transfer::validate_suggested_name(&suggestion)?;
+    let picked = pick_save_owned(&state.app, move || {
+        let mut dialog = rfd::FileDialog::new().set_title("选择下载保存位置");
+        let trimmed = suggestion.trim();
+        if !trimmed.is_empty() {
+            dialog = dialog.set_file_name(trimmed);
+        }
+        dialog
+    })
+    .await?;
+
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| CommandError::new(ErrorCode::Unavailable, "所选文件名不可用，请重新选择。"))?
+        .to_string();
+    let mut targets = state
+        .save_targets
+        .lock()
+        .map_err(|_| CommandError::internal("保存位置状态当前不可用。"))?;
+    Ok(Some(targets.insert(path, file_name)))
+}
+
+/// Starts a download to a path previously chosen in the native save dialog.
+///
+/// The order mirrors `upload_start` (§6.8): validate the webview-controlled
+/// fields, claim the session slot, then consume the one-shot token, so a busy
+/// session does not burn the user's choice.
+#[tauri::command]
+#[specta::specta]
+pub async fn download_start(
+    session_id: String,
+    remote_path: String,
+    save_token: String,
+    progress: Channel<DownloadEvent>,
+    state: State<'_, AppState>,
+) -> Result<DownloadInfo, CommandError> {
+    crate::types::transfer::validate_remote_path(&remote_path)?;
+    let transport = crate::ssh::sftp::transport_for(&state.sessions, &session_id)?;
+    let host_id = {
+        let sessions = session_lock(&state)?;
+        sessions
+            .get(&session_id)
+            .map(|session| session.host_id.clone())
+            .ok_or_else(|| CommandError::new(ErrorCode::NotConnected, "该会话不存在或已断开。"))?
+    };
+
+    let transfer_id = uuid::Uuid::new_v4().to_string();
+    let handle = {
+        let mut transfers = state
+            .transfers
+            .lock()
+            .map_err(|_| CommandError::internal("文件传输状态当前不可用。"))?;
+        transfers.begin(&session_id, &transfer_id)?
+    };
+
+    let target = match state
+        .save_targets
+        .lock()
+        .map_err(|_| CommandError::internal("保存位置状态当前不可用。"))?
+        .take(&save_token)
+    {
+        Ok(target) => target,
+        Err(error) => {
+            if let Ok(mut transfers) = state.transfers.lock() {
+                transfers.finish(&session_id, &transfer_id);
+            }
+            return Err(error);
+        }
+    };
+
+    tracing::info!(
+        %session_id,
+        %transfer_id,
+        "download accepted"
+    );
+
+    let info = DownloadInfo {
+        transfer_id: transfer_id.clone(),
+        session_id: session_id.clone(),
+        remote_path: remote_path.clone(),
+        file_name: target.file_name().to_string(),
+        started_at: crate::storage::now_rfc3339_millis(),
+    };
+
+    record_transfer(
+        &state.audit_sink(),
+        &session_id,
+        &host_id,
+        &crate::ssh::sftp::describe_download(&info),
+        crate::types::audit::AuditOutcome::Started,
+        crate::types::approval::CapabilityTag::ReadFile,
+        None,
+        None,
+    );
+
+    spawn_download(
+        transport,
+        state.app.clone(),
+        Arc::clone(&state.transfers),
+        handle,
+        target,
+        info.clone(),
+        progress,
+        host_id,
+        state.audit_sink(),
+    );
+
+    Ok(info)
+}
+
+/// Cancels one download. Idempotent: unknown or already finished ids succeed.
+#[tauri::command]
+#[specta::specta]
+pub async fn download_cancel(
+    transfer_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let mut transfers = state
+        .transfers
+        .lock()
+        .map_err(|_| CommandError::internal("文件传输状态当前不可用。"))?;
+    transfers.cancel(&transfer_id);
     Ok(())
 }
 
 /// Writes one `fileTransfer` audit row. Failures are logged, never propagated.
+///
+/// The parameters are the independent fields of an audit entry (which transfer,
+/// which host, what was done, how it ended); grouping them into a struct would
+/// only rename the same argument list at every call site.
+#[allow(clippy::too_many_arguments)]
 fn record_transfer(
     sink: &crate::audit::record::AuditSink,
     session_id: &str,
     host_id: &str,
     command: &str,
     outcome: crate::types::audit::AuditOutcome,
+    capability: crate::types::approval::CapabilityTag,
     exit_code: Option<i32>,
     duration_ms: Option<u32>,
 ) {
@@ -1556,7 +1767,7 @@ fn record_transfer(
         proposal_id: None,
         command: Some(command),
         risk_level: None,
-        capabilities: vec![crate::types::approval::CapabilityTag::WriteFile],
+        capabilities: vec![capability],
         decision: None,
         effective_scope: None,
         confirmed_by: None,
@@ -1575,8 +1786,8 @@ fn record_transfer(
 fn spawn_upload(
     transport: crate::ssh::sftp::Transport,
     app: tauri::AppHandle,
-    uploads: Arc<std::sync::Mutex<crate::ssh::sftp::UploadRegistry>>,
-    handle: crate::ssh::sftp::ActiveUploadHandle,
+    transfers: Arc<std::sync::Mutex<crate::ssh::sftp::TransferRegistry>>,
+    handle: crate::ssh::sftp::ActiveTransferHandle,
     picked: crate::ssh::sftp::PickedFile,
     info: UploadInfo,
     overwrite: bool,
@@ -1701,6 +1912,7 @@ fn spawn_upload(
             &host_id,
             &command,
             outcome,
+            crate::types::approval::CapabilityTag::WriteFile,
             exit_code,
             duration_ms,
         );
@@ -1714,13 +1926,160 @@ fn spawn_upload(
         }
 
         // Release the session slot so the next upload can start. Also cancelled
-        // uploads reach this point: the transfer loop checks the flag at each
+        // transfers reach this point: the transfer loop checks the flag at each
         // chunk boundary and then reports `cancelled`.
-        if let Ok(mut registry) = uploads.lock() {
+        if let Ok(mut registry) = transfers.lock() {
             registry.finish(&session_id, &transfer_id);
         }
         // `app` is kept alive for the whole task so an application shutdown
         // cannot outlive an in-flight write; dropping it here is the last use.
+        drop(app);
+    });
+}
+
+/// Background driver for one download: opens SFTP, checks the remote file,
+/// copies it into a temporary sibling, replaces the target, releases the slot
+/// and writes the closing audit row.
+#[allow(clippy::too_many_arguments)]
+fn spawn_download(
+    transport: crate::ssh::sftp::Transport,
+    app: tauri::AppHandle,
+    transfers: Arc<std::sync::Mutex<crate::ssh::sftp::TransferRegistry>>,
+    handle: crate::ssh::sftp::ActiveTransferHandle,
+    target: crate::ssh::sftp::SaveTarget,
+    info: DownloadInfo,
+    progress: Channel<DownloadEvent>,
+    host_id: String,
+    audit: crate::audit::record::AuditSink,
+) {
+    use crate::types::transfer::DownloadOutcome;
+
+    tauri::async_runtime::spawn(async move {
+        let session_id = info.session_id.clone();
+        let transfer_id = info.transfer_id.clone();
+        let mut progress = Some(progress);
+
+        let prelude: Result<(russh_sftp::client::SftpSession, String, u64), CommandError> = async {
+            let sftp = {
+                let guard = transport.lock().await;
+                crate::ssh::sftp::open_subsystem(&guard).await?
+            };
+            let remote =
+                match crate::ssh::sftp::normalise_remote_path(&sftp, &info.remote_path).await {
+                    Ok(remote) => remote,
+                    Err(error) => {
+                        let _ = sftp.close().await;
+                        return Err(error);
+                    }
+                };
+            let metadata = match sftp.metadata(&remote).await {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    let _ = sftp.close().await;
+                    return Err(CommandError::new(
+                        ErrorCode::RemotePathDenied,
+                        "远端文件不存在或不可访问。",
+                    ));
+                }
+            };
+            if !metadata.is_regular() {
+                let _ = sftp.close().await;
+                return Err(CommandError::new(
+                    ErrorCode::RemotePathDenied,
+                    "远端路径不是普通文件。",
+                ));
+            }
+            Ok((sftp, remote, metadata.size.unwrap_or(0)))
+        }
+        .await;
+
+        let result: Result<
+            crate::ssh::sftp::DownloadReport,
+            (crate::types::transfer::DownloadOutcome, CommandError),
+        > = match prelude {
+            Err(error) => {
+                if handle.is_cancelled() {
+                    let error = crate::ssh::sftp::cancelled_download_error();
+                    if let Some(channel) = progress.take() {
+                        crate::ssh::sftp::fail_before_download(
+                            channel,
+                            &transfer_id,
+                            &info.remote_path,
+                            error.clone(),
+                            DownloadOutcome::Cancelled,
+                        );
+                    }
+                    Err((DownloadOutcome::Cancelled, error))
+                } else {
+                    if let Some(channel) = progress.take() {
+                        crate::ssh::sftp::fail_before_download(
+                            channel,
+                            &transfer_id,
+                            &info.remote_path,
+                            error.clone(),
+                            DownloadOutcome::Failed,
+                        );
+                    }
+                    Err((DownloadOutcome::Failed, error))
+                }
+            }
+            Ok((sftp, remote, size_bytes)) => {
+                let report = crate::ssh::sftp::run_download(
+                    &sftp,
+                    &remote,
+                    target.path(),
+                    size_bytes,
+                    progress.take().expect("progress channel"),
+                    &transfer_id,
+                    &handle,
+                )
+                .await;
+                let _ = sftp.close().await;
+                Ok(report)
+            }
+        };
+
+        let (outcome, duration_ms, log_error) = match result {
+            Ok(report) => {
+                let outcome = match report.outcome {
+                    DownloadOutcome::Completed => crate::types::audit::AuditOutcome::Transferred,
+                    DownloadOutcome::Cancelled => crate::types::audit::AuditOutcome::Cancelled,
+                    DownloadOutcome::Failed => crate::types::audit::AuditOutcome::Failed,
+                };
+                (outcome, Some(report.duration_ms), report.error)
+            }
+            Err((transfer_outcome, error)) => {
+                let outcome = match transfer_outcome {
+                    DownloadOutcome::Completed => crate::types::audit::AuditOutcome::Transferred,
+                    DownloadOutcome::Cancelled => crate::types::audit::AuditOutcome::Cancelled,
+                    DownloadOutcome::Failed => crate::types::audit::AuditOutcome::Failed,
+                };
+                (outcome, None, Some(error))
+            }
+        };
+
+        record_transfer(
+            &audit,
+            &session_id,
+            &host_id,
+            &crate::ssh::sftp::describe_download(&info),
+            outcome,
+            crate::types::approval::CapabilityTag::ReadFile,
+            None,
+            duration_ms,
+        );
+        if let Some(error) = log_error {
+            tracing::info!(
+                %session_id,
+                %transfer_id,
+                code = ?error.code,
+                "download did not complete"
+            );
+        }
+
+        if let Ok(mut registry) = transfers.lock() {
+            registry.finish(&session_id, &transfer_id);
+        }
         drop(app);
     });
 }
@@ -2280,10 +2639,10 @@ mod tests {
     }
 
     #[test]
-    fn command_surface_matches_contract_v1_7() {
-        // 35 commands, `contract.md` §6.1 (v1.7 added the three transfer
-        // commands: pick, start, cancel).
-        assert_eq!(ALL_COMMANDS.len(), 35);
+    fn command_surface_matches_contract_v1_8() {
+        // 39 commands, `contract.md` §6.1 (v1.8 added directory browsing and
+        // download alongside the v1.7 upload commands).
+        assert_eq!(ALL_COMMANDS.len(), 39);
 
         let expected = [
             "hosts_list",
@@ -2298,6 +2657,10 @@ mod tests {
             "transfer_pick_local_file",
             "upload_start",
             "upload_cancel",
+            "remote_list_dir",
+            "transfer_pick_save_path",
+            "download_start",
+            "download_cancel",
             "sessions_list",
             "session_connect",
             "session_resolve_host_key",
@@ -2438,13 +2801,14 @@ mod tests {
         let picked = classify_pick_result(
             Some(PathBuf::from("C:/keys/id_ed25519")),
             Duration::from_secs(3),
+            DialogMode::Open,
         )
         .expect("pick");
         assert_eq!(picked, Some(PathBuf::from("C:/keys/id_ed25519")));
 
         // A dialog the user genuinely dismissed must not look like a failure.
         assert_eq!(
-            classify_pick_result(None, Duration::from_secs(2)).expect("cancel"),
+            classify_pick_result(None, Duration::from_secs(2), DialogMode::Open).expect("cancel"),
             None
         );
     }
@@ -2456,11 +2820,22 @@ mod tests {
         // rfd folds every failure into `None`, so an immediate `None` is the only
         // signal that the picker broke. Reporting `unavailable` is what stops the
         // UI from looking like the button did nothing.
-        let error = classify_pick_result(None, Duration::from_millis(3))
+        let error = classify_pick_result(None, Duration::from_millis(3), DialogMode::Open)
             .expect_err("immediate close must be an error");
         assert_eq!(error.code, ErrorCode::Unavailable);
         assert!(error.message.contains("文件选择框"));
-        // The hint keeps a fallback path available when the dialog is broken.
+
+        // A save dialog has no manual-path fallback, so it must not suggest one.
+        let error = classify_pick_result(None, Duration::from_millis(3), DialogMode::Save)
+            .expect_err("immediate close must be an error");
+        assert_eq!(error.code, ErrorCode::Unavailable);
+        assert!(error.message.contains("保存位置选择框"));
+        assert!(!error.message.contains("手动填写"));
+
+        // The open dialog keeps a fallback path available when it is broken,
+        // because the key-path field can still be typed into by hand.
+        let error = classify_pick_result(None, Duration::from_millis(3), DialogMode::Open)
+            .expect_err("immediate close must be an error");
         assert!(error.message.contains("手动填写路径"));
     }
 

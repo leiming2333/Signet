@@ -11,7 +11,7 @@
 //! `contract.md`, then this command is re-run.
 
 fn main() {
-    match sshai_lib::export_bindings() {
+    match signet_lib::export_bindings() {
         Ok(()) => println!("bindings exported to ../src/bindings.ts"),
         Err(error) => {
             eprintln!("{error}");

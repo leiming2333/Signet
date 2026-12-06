@@ -90,7 +90,7 @@ export default function App() {
             &gt;_
           </div>
           <div className="brand-copy">
-            <div className="brand-name">SSHAI</div>
+            <div className="brand-name">Signet</div>
             <div className="brand-sub">SSH + AI 工作区</div>
           </div>
         </div>
@@ -144,7 +144,7 @@ export default function App() {
           </a>
         )}
 
-        <footer className="nav-footer">SSHAI 0.1 · 本地优先</footer>
+        <footer className="nav-footer">Signet 0.2 · 本地优先</footer>
       </aside>
 
       <div className="app-main">

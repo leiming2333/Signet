@@ -1,5 +1,5 @@
 /* ==========================================================================
-   SSHAI design system — tokens, reset and shared primitives.
+   Signet design system — tokens, reset and shared primitives.
 
    Dark, tool-grade surface model: neutral cool greys, one accent (teal) that
    is reserved for primary actions and "active" state, and semantic colours for
@@ -677,10 +677,10 @@ button:disabled {
   border: 2px solid var(--border-strong);
   border-top-color: var(--accent);
   border-radius: 50%;
-  animation: sshai-spin 700ms linear infinite;
+  animation: signet-spin 700ms linear infinite;
 }
 
-@keyframes sshai-spin {
+@keyframes signet-spin {
   to {
     transform: rotate(360deg);
   }

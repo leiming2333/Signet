@@ -59,7 +59,17 @@ pub fn rfc3339_after(duration: std::time::Duration) -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         + duration;
+    format_rfc3339(since_epoch)
+}
 
+/// Formats a Unix timestamp (whole seconds) as RFC3339 UTC.
+///
+/// Used for remote file mtimes from SFTP, which are seconds since the epoch.
+pub fn rfc3339_from_unix_seconds(seconds: u64) -> String {
+    format_rfc3339(std::time::Duration::from_secs(seconds))
+}
+
+fn format_rfc3339(since_epoch: std::time::Duration) -> String {
     // Civil-from-days conversion (Howard Hinnant's algorithm), so this module
     // does not need a date crate for one timestamp format.
     let days = (since_epoch.as_secs() / 86_400) as i64;

@@ -93,7 +93,7 @@ export function createHosts(options: {
   }
 
   if (options.seed) {
-    create({ label: "演示服务器", host: "demo.example", port: 22, username: "demo", authKind: "privateKey", keyPath: "~/.ssh/sshai-demo" });
+    create({ label: "演示服务器", host: "demo.example", port: 22, username: "demo", authKind: "privateKey", keyPath: "~/.ssh/signet-demo" });
   }
 
   return {
@@ -155,7 +155,7 @@ export function createHosts(options: {
        * Stands in for the native picker. It returns a fixed path and never
        * touches a file: the mock has no filesystem and must not imply one.
        */
-      hostsPickKeyFile: async () => "~/.ssh/sshai-mock-key",
+      hostsPickKeyFile: async () => "~/.ssh/signet-mock-key",
     },
   };
 }

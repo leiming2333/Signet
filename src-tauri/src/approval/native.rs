@@ -76,7 +76,7 @@ impl NativeConfirmer for RfdConfirmer {
         };
 
         let result = MessageDialog::new()
-            .set_title("SSHAI 执行确认")
+            .set_title("Signet 执行确认")
             .set_description(description(request))
             .set_buttons(buttons)
             .set_level(level)

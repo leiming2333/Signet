@@ -6,7 +6,7 @@ import { assertKnownFields, clone } from "./support";
 
 export function createSettings(faults: () => MockFaults) {
   const value: AppSettings = {
-    llm: { provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "sshai-mock", apiKeyConfigured: false },
+    llm: { provider: "ollama", baseUrl: "http://127.0.0.1:11434", model: "signet-mock", apiKeyConfigured: false },
     policyVersion: "mock-policy-v1", auditKeyStatus: "available",
   };
   const view = (): AppSettings => clone({ ...value, auditKeyStatus: faults().auditKeyUnavailable ? "unavailable" : "available" });

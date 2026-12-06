@@ -58,7 +58,7 @@ export default function WorkspacePage() {
         <div className="workspace-brand">
           <span className="brand-mark">&gt;_</span>
           <div>
-            <strong>SSHAI</strong>
+            <strong>Signet</strong>
             <span className="workspace-brand-sub">连接后工作区 · 独立入口</span>
           </div>
         </div>

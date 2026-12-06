@@ -38,6 +38,9 @@ use crate::types::audit::{
 };
 
 const HASH_VERSION: u32 = 1;
+// Frozen cryptographic domain separators. They are baked into every stored row
+// hash and into the `audit.head` HMAC, so they are part of the on-disk format,
+// not of the product name. Renaming them invalidates the whole existing chain.
 const CHAIN_DOMAIN: &str = "sshai-audit-v1";
 const HEAD_DOMAIN: &str = "sshai-audit-head-v1";
 /// Policy snapshot stamped into every audit row.
@@ -840,7 +843,7 @@ mod tests {
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let directory =
-            std::env::temp_dir().join(format!("sshai-audit-test-{name}-{}", uuid::Uuid::new_v4()));
+            std::env::temp_dir().join(format!("signet-audit-test-{name}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&directory).expect("temp dir");
         directory
     }

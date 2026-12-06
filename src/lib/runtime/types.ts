@@ -1,6 +1,6 @@
 import type { Channel } from "@tauri-apps/api/core";
 
-import type { AiEvent, UploadEvent, commands, events } from "../../bindings";
+import type { AiEvent, DownloadEvent, UploadEvent, commands, events } from "../../bindings";
 
 export type RuntimeMode = "mock" | "real";
 
@@ -88,6 +88,12 @@ export interface BackendClient {
      * `progress` and exactly one `finished`.
      */
     upload(handler: (payload: UploadEvent) => void): RuntimeChannel<UploadEvent>;
+    /**
+     * Progress channel for one download (`contract.md` §8.3). Same shape and
+     * ordering rules as `upload`, but bytes flow from SFTP to a local file
+     * selected in the native save dialog.
+     */
+    download(handler: (payload: DownloadEvent) => void): RuntimeChannel<DownloadEvent>;
   };
   /**
    * Whether this backend actually delivers a command.

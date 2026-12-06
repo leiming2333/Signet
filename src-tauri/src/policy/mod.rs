@@ -25,6 +25,11 @@ use crate::types::approval::{
 
 /// Bumped whenever the rule table or scoring changes. It is stored with every
 /// audit record so an old decision can be explained later.
+///
+/// Frozen across the SSHAI → Signet rename: the prefix names the rule *era*, not
+/// the product, and existing rows already carry this value. Bumping it for a
+/// purely cosmetic change would make old rows look like they came from a
+/// different rule table, which is exactly what this column exists to prevent.
 pub const POLICY_VERSION: &str = "sshai-policy-p2b-1";
 
 const MAX_COMMAND_BYTES: usize = 8 * 1024;
@@ -1378,7 +1383,7 @@ mod tests {
 
     #[test]
     fn recursive_delete_of_a_system_path_is_critical() {
-        let evaluation = evaluate_exec("sudo rm -rf /var/lib/sshai-demo");
+        let evaluation = evaluate_exec("sudo rm -rf /var/lib/signet-demo");
         assert_eq!(evaluation.risk.level, RiskLevel::Critical);
         assert!(evaluation
             .risk
@@ -1392,7 +1397,7 @@ mod tests {
 
     #[test]
     fn unknown_commands_are_high_not_low() {
-        let evaluation = evaluate_exec("sshai_unknown_demo_action --now");
+        let evaluation = evaluate_exec("signet_unknown_demo_action --now");
         assert_eq!(evaluation.risk.level, RiskLevel::High);
         assert!(evaluation
             .risk

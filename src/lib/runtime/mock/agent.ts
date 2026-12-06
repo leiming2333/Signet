@@ -50,19 +50,19 @@ function fixture(kind: MockFaults["proposal"]): { command: string; purpose: stri
     risk: { ...base, level: "low", capabilities: ["readFile"], summary: "读取系统版本文件", impact: "只读取 /etc/os-release", rollback: "只读操作，无需回滚", allowedDecisions: ["allowOnce", "allowConversationScope", "deny"] },
   };
   if (kind === "medium") return {
-    command: "systemctl restart sshai-demo.service", purpose: "演示服务重启提议",
-    risk: { ...base, level: "medium", capabilities: ["serviceControl"], summary: "服务将短暂中断", impact: "仅 sshai-demo.service 演示服务", rollback: "恢复原服务配置并手动启动服务", allowedDecisions: ["allowOnce", "allowConversationScope", "deny"] },
+    command: "systemctl restart signet-demo.service", purpose: "演示服务重启提议",
+    risk: { ...base, level: "medium", capabilities: ["serviceControl"], summary: "服务将短暂中断", impact: "仅 signet-demo.service 演示服务", rollback: "恢复原服务配置并手动启动服务", allowedDecisions: ["allowOnce", "allowConversationScope", "deny"] },
   };
   if (kind === "high") return {
-    command: "sudo systemctl stop sshai-demo.service", purpose: "演示高危服务停止提议",
+    command: "sudo systemctl stop signet-demo.service", purpose: "演示高危服务停止提议",
     risk: { ...base, level: "high", capabilities: ["privilege", "serviceControl"], summary: "提权并停止服务", impact: "演示服务将停止提供请求", rollback: "手动重新启动服务", allowedDecisions: ["allowOnce", "deny"] },
   };
   if (kind === "critical") return {
-    command: "sudo rm -rf /var/lib/sshai-demo", purpose: "演示不可逆数据删除提议",
-    risk: { ...base, level: "critical", capabilities: ["privilege", "deleteFile"], summary: "永久删除演示数据", impact: "整个 /var/lib/sshai-demo 目录", rollback: null, allowedDecisions: ["allowOnce", "deny"] },
+    command: "sudo rm -rf /var/lib/signet-demo", purpose: "演示不可逆数据删除提议",
+    risk: { ...base, level: "critical", capabilities: ["privilege", "deleteFile"], summary: "永久删除演示数据", impact: "整个 /var/lib/signet-demo 目录", rollback: null, allowedDecisions: ["allowOnce", "deny"] },
   };
   return {
-    command: "sshai_unknown_demo_action", purpose: "演示无法识别的工具提议",
+    command: "signet_unknown_demo_action", purpose: "演示无法识别的工具提议",
     risk: { ...base, level: "high", capabilities: ["unknown"], summary: "行为无法识别", impact: "影响未知，必须逐次核对", rollback: null, allowedDecisions: ["allowOnce", "deny"] },
   };
 }

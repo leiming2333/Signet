@@ -26,7 +26,10 @@ const copy = {
   ptyUnavailable: { title: "服务器拒绝分配终端", recovery: "检查 SSH 服务的 PTY 权限和限制。" },
   hostInUse: { title: "主机仍有活动会话", recovery: "先关闭会话再删除；不提供强制删除。" },
   sftpUnavailable: { title: "该服务器不支持文件传输", recovery: "服务器的 SSH 未启用 SFTP 子系统；仍可使用终端。" },
-  remotePathDenied: { title: "远端拒绝写入该路径", recovery: "检查远端目录是否存在、是否有写入权限，或改用绝对路径。" },
+  remotePathDenied: {
+    title: "远端拒绝该路径",
+    recovery: "检查远端路径是否存在、类型和访问权限；目录浏览要求目录，上传写入要求目录可写，下载要求普通文件或指向文件的符号链接。",
+  },
   transferBusy: { title: "该会话已有文件传输", recovery: "等待当前传输结束，或先取消它。" },
   approvalRequired: { title: "操作需要人工审批", recovery: "读取后端提议，在审批卡片中选择处理方式。" },
   approvalNotFound: { title: "审批提议已失效", recovery: "刷新当前对话，不要复用旧提议。" },

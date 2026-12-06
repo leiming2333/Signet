@@ -1,7 +1,7 @@
 import { Channel, isTauri } from "@tauri-apps/api/core";
 
 import { commands as bindings, events as bindingEvents } from "../../bindings";
-import type { AiEvent, UploadEvent } from "../../bindings";
+import type { AiEvent, DownloadEvent, UploadEvent } from "../../bindings";
 import { commandError } from "../errors";
 import { listenForPayload } from "./event-adapter";
 import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } from "./types";
@@ -12,7 +12,7 @@ import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } fr
  * Real mode is opened **per capability**, not globally. P1b delivered the host
  * layer, P1c the SSH session layer, P1d the PTY layer, P2 the audit ledger,
  * settings and approvals, and P3 the AI conversation with tool execution. Every
- * command in the 30-command contract is now listed here; the gate remains so a
+ * command in the 39-command contract is now listed here; the gate remains so a
  * future command cannot silently become callable before its backend lands.
  *
  * Keep this list in sync with `contract.md` §14.
@@ -34,6 +34,13 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "transferPickLocalFile",
   "uploadStart",
   "uploadCancel",
+  // File browsing and download (contract v1.8). The save dialog returns an
+  // opaque token; `downloadStart` writes the remote file to a local target
+  // inside Rust without exposing the path to the webview.
+  "remoteListDir",
+  "transferPickSavePath",
+  "downloadStart",
+  "downloadCancel",
   // P1c: SSH transport, host-key challenge, session lifecycle.
   "sessionsList",
   "sessionConnect",
@@ -100,8 +107,7 @@ export function isEventDelivered(name: keyof BackendEvents): boolean {
  * Marks a local channel handle so the command wrapper can hand the underlying
  * Tauri channel to the generated binding instead of the wrapper object.
  */
-const RAW_CHANNEL = Symbol("sshai.raw-channel");
-
+const RAW_CHANNEL = Symbol("signet.raw-channel");
 type RawCarrier = { [RAW_CHANNEL]: Channel<unknown> };
 
 /**
@@ -211,6 +217,9 @@ export function createRealClient(): BackendClient {
       ai: (handler: (payload: AiEvent) => void) => createChannel<AiEvent>(handler),
       // v1.7: `started` / `progress` / exactly one `finished` per upload.
       upload: (handler: (payload: UploadEvent) => void) => createChannel<UploadEvent>(handler),
+      // v1.8: same contract for downloads, data flows from SFTP to disk in Rust.
+      download: (handler: (payload: DownloadEvent) => void) =>
+        createChannel<DownloadEvent>(handler),
     },
     supports: (name) => DELIVERED_COMMANDS.has(name),
     dispose() {

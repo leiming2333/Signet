@@ -64,9 +64,9 @@ describe("target contract inventory", () => {
     expect(source).not.toContain("__TAURI_INVOKE__");
   });
 
-  it("covers exactly all 35 bindings commands and all 3 events in mock", () => {
+  it("covers exactly all 39 bindings commands and all 3 events in mock", () => {
     const runtime = createMockRuntime();
-    expect(entries("commands")).toHaveLength(35);
+    expect(entries("commands")).toHaveLength(39);
     expect(Object.keys(runtime.client.commands).sort()).toEqual(entries("commands").map((entry) => entry.name).sort());
     expect(Object.keys(runtime.client.events).sort()).toEqual(entries("events").map((entry) => entry.name).sort());
     for (const handler of Object.values(runtime.client.commands)) expect(typeof handler).toBe("function");
@@ -77,7 +77,7 @@ describe("target contract inventory", () => {
     const contract = readFileSync(resolve(root, "contract.md"), "utf8");
     const rows = [...contract.matchAll(/^\| `([a-z_]+)` \| (.*?) \|/gm)]
       .filter((row) => entries("commands").some((entry) => entry.wireName === row[1]));
-    expect(rows).toHaveLength(35);
+    expect(rows).toHaveLength(39);
     for (const entry of entries("commands")) {
       const row = rows.find((value) => value[1] === entry.wireName)!;
       const expected = [...row[2].matchAll(/`([^`]+)`/g)]

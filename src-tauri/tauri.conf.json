@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SSHAI",
-  "version": "0.1.0",
-  "identifier": "com.sshai.app",
+  "productName": "Signet",
+  "version": "0.2.0",
+  "identifier": "com.signet.app",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "SSHAI",
+        "title": "Signet",
         "width": 1280,
         "height": 820,
         "minWidth": 960,
