@@ -111,7 +111,7 @@ The PR template asks what changed, what did not, how you verified it and what ri
 
 ## Reporting issues
 
-- Regular bugs and feature requests: [open an issue](https://github.com/OWNER/signet/issues/new/choose) using the matching template
+- Regular bugs and feature requests: [open an issue](https://github.com/leiming2333/Signet/issues/new/choose) using the matching template
 - Security vulnerabilities: **do not** open a public issue; report privately per [`SECURITY.md`](SECURITY.en.md)
 
 ## License

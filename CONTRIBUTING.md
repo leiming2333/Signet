@@ -111,7 +111,7 @@ PR 模板会要求你说明：改了什么、没做什么、怎么验证、剩�
 
 ## 报告问题
 
-- 普通缺陷与功能建议：[新建 Issue](https://github.com/OWNER/signet/issues/new/choose)（请选用对应模板）
+- 普通缺陷与功能建议：[新建 Issue](https://github.com/leiming2333/Signet/issues/new/choose)（请选用对应模板）
 - 安全漏洞：**不要**开公开 Issue，按 [`SECURITY.md`](SECURITY.md) 走私下上报
 
 ## 许可证

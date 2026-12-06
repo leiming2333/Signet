@@ -1,6 +1,6 @@
 # Signet
 
-[![CI](https://github.com/OWNER/signet/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/signet/actions/workflows/ci.yml)
+[![CI](https://github.com/leiming2333/Signet/actions/workflows/ci.yml/badge.svg)](https://github.com/leiming2333/Signet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 [中文版](README.md)

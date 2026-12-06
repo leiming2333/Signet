@@ -63,6 +63,6 @@
 
 首个可运行基线：应用外壳、主机元数据页、Runtime / Mock 基础模块、连接后工作区、只读审计页，以及 PRD / 契约 / bindings 的初始框架。
 
-[未发布]: https://github.com/OWNER/signet/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/OWNER/signet/releases/tag/v0.2.0
-[0.1.0]: https://github.com/OWNER/signet/releases/tag/v0.1.0
+[未发布]: https://github.com/leiming2333/Signet/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/leiming2333/Signet/releases/tag/v0.2.0
+[0.1.0]: https://github.com/leiming2333/Signet/releases/tag/v0.1.0

@@ -2,7 +2,7 @@
 
 [English](README.en.md)
 
-[![CI](https://github.com/OWNER/signet/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/signet/actions/workflows/ci.yml)
+[![CI](https://github.com/leiming2333/Signet/actions/workflows/ci.yml/badge.svg)](https://github.com/leiming2333/Signet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 > 一个本地桌面 SSH 工作区：**AI 能提议，但不能执行。** 每一次命令执行都必须由人批准。

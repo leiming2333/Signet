@@ -63,6 +63,6 @@ The product was renamed from **SSHAI** to **Signet**, and the identifier changed
 
 The first runnable baseline: app shell, host metadata page, runtime / mock base module, connected workspace, read-only audit page, and the initial PRD / contract / bindings scaffolding.
 
-[Unreleased]: https://github.com/OWNER/signet/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/OWNER/signet/releases/tag/v0.2.0
-[0.1.0]: https://github.com/OWNER/signet/releases/tag/v0.1.0
+[Unreleased]: https://github.com/leiming2333/Signet/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/leiming2333/Signet/releases/tag/v0.2.0
+[0.1.0]: https://github.com/leiming2333/Signet/releases/tag/v0.1.0
