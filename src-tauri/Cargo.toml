@@ -52,7 +52,7 @@ zeroize = "1.9.2"
 # Audit chain (contract.md §10): AES-256-GCM command ciphertext, HMAC chain,
 # HKDF key derivation, master key in the OS keychain.
 aes-gcm = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 hkdf = "0.12"
 hmac = "0.12"
 keyring = "4"
