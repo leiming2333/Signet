@@ -246,7 +246,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
 ///
 /// This is the only sanctioned way to update the generated TypeScript contract.
 /// It is called from debug builds on startup and from
-/// `cargo run --bin export_bindings`, so the contract can be refreshed without
+/// `cargo run --bin export_bindings --features export-bindings`, so the contract can be refreshed without
 /// launching the desktop window.
 pub fn export_bindings() -> Result<(), String> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../src/bindings.ts");
@@ -379,7 +379,7 @@ mod tests {
     /// Regenerates `src/bindings.ts` from the Rust types.
     ///
     /// Run with `cargo test --lib export_bindings` once the Windows test harness
-    /// issue is resolved; `cargo run --bin export_bindings` is the current path.
+    /// issue is resolved; `cargo run --bin export_bindings --features export-bindings` is the current path.
     /// The file header is written by the exporter; never edit the generated file.
     #[test]
     fn export_bindings_is_wired() {

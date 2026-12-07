@@ -3,7 +3,7 @@
 //! Usage (from `src-tauri/`):
 //!
 //! ```text
-//! cargo run --bin export_bindings
+//! cargo run --bin export_bindings --features export-bindings
 //! ```
 //!
 //! The generated file is the single TypeScript source of truth for the IPC

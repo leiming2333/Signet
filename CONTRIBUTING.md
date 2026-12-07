@@ -51,7 +51,7 @@ CI 会跑其中可在 Linux 上执行的子集（见 [`.github/workflows/ci.yml`
 
 1. 在 `contract.md` 写清新增或修改的 command / 入参 / 返回 / 错误 / 事件
 2. 在 Rust 侧定义类型与命令，加参数校验、权限检查和测试
-3. `cargo run --bin export_bindings` 重新生成 `src/bindings.ts`，确认 diff 只含预期变化
+3. `cargo run --bin export_bindings --features export-bindings` 重新生成 `src/bindings.ts`，确认 diff 只含预期变化
 4. 更新 mock adapter（`src/lib/runtime/mock.ts` 与 `src/lib/runtime/mock/`）与契约清单测试（`src/lib/runtime/contract.test.ts`）
 5. 前端消费新 bindings
 

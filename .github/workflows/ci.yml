@@ -114,8 +114,8 @@ jobs:
       - name: 契约绑定无漂移
         shell: bash
         run: |
-          cargo run --bin export_bindings
+          cargo run --bin export_bindings --features export-bindings
           git diff --exit-code -- ../src/bindings.ts || {
-            echo "::error::src/bindings.ts 已过期，请在本地运行 cargo run --bin export_bindings 并提交"
+            echo "::error::src/bindings.ts 已过期，请在本地运行 cargo run --bin export_bindings --features export-bindings 并提交"
             exit 1
           }

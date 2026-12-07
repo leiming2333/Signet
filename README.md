@@ -136,7 +136,7 @@ cargo check
 cargo test --lib     # 291 项单元测试
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo run --bin export_bindings   # 重新生成 src/bindings.ts
+cargo run --bin export_bindings --features export-bindings   # 重新生成 src/bindings.ts
 ```
 
 > 国内网络如果 crates.io 很慢，可以在 `~/.cargo/config.toml` 配置 rsproxy 镜像；

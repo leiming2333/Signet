@@ -26,7 +26,7 @@
 
 | 能力 | 现状 |
 |---|---|
-| IPC 契约与 bindings 生成 | 已接入 tauri-specta；`src/bindings.ts` 是生成文件（43 命令 / 3 事件 / 45 错误码），用 `cargo run --bin export_bindings` 更新 |
+| IPC 契约与 bindings 生成 | 已接入 tauri-specta；`src/bindings.ts` 是生成文件（43 命令 / 3 事件 / 45 错误码），用 `cargo run --bin export_bindings --features export-bindings` 更新 |
 | Tauri 命令面 | 43 个契约命令全部注册并交付；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 清单一致。审批、原生确认、AI 工具执行、模型自检、模型发现、多供应商与模型清单、SFTP 上传/浏览/下载均已接真实实现，不再有失败关闭 stub |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码与私钥认证、未知主机挑战、密钥变化硬拒绝；已知主机库为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已在 P1c 删除 |
 | PTY、输入、resize、ack、背压、detach | P1d 完成：`terminal_attach` / `terminal_write` / `terminal_resize` / `terminal_ack` / `terminal_detach` 已接真实 SSH 通道；1 MiB 未确认窗口、累计 ack、30 秒无 ack 关闭并发出 `terminal-closed`（`ackTimeout`）；远端 EOF 为 `remoteEof`，会话关闭 / detach 为 `userDetach`。前端对含换行或超过 4 KiB 的粘贴先二次确认，确认前不写入 PTY；复制只响应用户快捷键和人工选择（Ctrl+Shift+C / Cmd+C / Ctrl+Insert），Ctrl+C 仍是 SIGINT，不启用 OSC 52 |

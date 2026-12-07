@@ -6,6 +6,12 @@ This file records notable changes to Signet. The format follows [Keep a Changelo
 
 > The repository currently has a single version line, `0.2.0`, and no release tag yet. `0.1.x` is **SSHAI** before the rename, with identifier `com.sshai.app`.
 
+## [0.3.2] - 2026-12-07
+
+### Fixed
+
+- **macOS bundling**: `export_bindings` is a developer tool and must not ship in the app. Living under `src/bin`, it was treated as a second app binary, and macOS bundling failed because that file was never built. It is now excluded from normal builds through `required-features = ["export-bindings"]`; regenerate bindings with `cargo run --bin export_bindings --features export-bindings`.
+
 ## [0.3.1] - 2026-12-07
 
 ### Fixed

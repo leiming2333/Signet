@@ -51,7 +51,7 @@
 
 **v1.2（2026-11-25，生成器落地修订。IPC 命令名、参数名、事件名、错误码集合均未变，变化只发生在生成器产出的 TypeScript 包装形状）**
 
-1. `src/bindings.ts` 不再是手写预览，改由 tauri-specta 2.0.0-rc.29 / specta rc.28 生成，文件头为生成器标记。重新生成命令：`cargo run --bin export_bindings`（工作目录 `src-tauri`）。禁止手改。
+1. `src/bindings.ts` 不再是手写预览，改由 tauri-specta 2.0.0-rc.29 / specta rc.28 生成，文件头为生成器标记。重新生成命令：`cargo run --bin export_bindings --features export-bindings`（工作目录 `src-tauri`）。禁止手改。
 2. 无返回值命令（`hosts_delete`、`terminal_write`、`session_close` 等）的 Promise 解析为 `null`，不再是 `void`。前端 mock 需要返回 `null`。
 3. `events.*.listen(cb)` 的回调收到完整 Tauri 事件对象 `{ event, id, payload }`，不再是单独的 payload。取出 `payload` 由 `src/lib/runtime/real.ts` 的适配层负责，组件和 store 仍然只看到契约载荷类型。
 4. 每个生成的命令多一个末尾可选参数 `options?: InvokeOptions`；调用方可以忽略。
@@ -835,7 +835,7 @@ proposalCreated(pending) + proposal 审计
 
 - tauri-specta 已接入：`tauri-specta = "=2.0.0-rc.29"`、`specta = "=2.0.0-rc.28"`、`specta-typescript = "=0.0.15"`。
 - `Channel<ArrayBuffer>` 与 `Channel<AiEvent>` 均由生成器原生导出，**不需要**手写 Channel 封装。终端原始字节通过 `RawTerminalChunk`（手动 `IpcResponse` → `InvokeResponseBody::Raw`，手动 `Type` → `ArrayBuffer`）实现，避免被 JSON 编码成数字数组。
-- 生成入口：`cargo run --bin export_bindings`（工作目录 `src-tauri`）；debug 构建启动时也会重新生成。
+- 生成入口：`cargo run --bin export_bindings --features export-bindings`（工作目录 `src-tauri`）；debug 构建启动时也会重新生成。
 - `[lib] crate-type` 暂改为 `["rlib"]`（桌面专用）。恢复移动端构建时再加回 `staticlib` / `cdylib`。
 - Windows 上 `cargo test` 曾因测试可执行文件缺少 Common Controls 6.0 清单而在加载阶段报 `0xc0000139`（Tauri GUI 栈引用 `comctl32!TaskDialogIndirect`，该导出只在 v6 side-by-side assembly 中存在）。已在 `src-tauri/build.rs` 用 `cargo:rustc-link-arg=/MANIFESTDEPENDENCY:...` 为库单测链接同样的清单，`cargo test --lib` 现已可运行。这不影响发布产物，也不改变任何 IPC 行为。
 
@@ -849,7 +849,7 @@ proposalCreated(pending) + proposal 审计
 - 生成物：`src/bindings.ts` 由生成器覆盖（29 命令 / 3 事件 / 42 错误码）。
 - 前端适配（契约 v1.2 要求，非新增功能）：`src/lib/runtime/types.ts` 从生成 bindings 派生命令与事件接口并在编译期校验事件名；`real.ts` 解包 `Event<T>.payload`；`mock.ts` 与 5 个 mock 子模块对无返回值命令返回 `null`；`contract.test.ts` 改为校验生成器产物与 Rust 注册表一致。
 
-验证：`cargo test --lib` 8 项通过、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`cargo run --bin export_bindings`、`pnpm typecheck`、`pnpm test`（45 项）全部通过。
+验证：`cargo test --lib` 8 项通过、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`cargo run --bin export_bindings --features export-bindings`、`pnpm typecheck`、`pnpm test`（45 项）全部通过。
 
 未完成（后续子模块）：主机存储、凭据内存后端、SSH 传输层与挑战、PTY 流控、重连、策略、审批、原生确认、审计链、AI 与脱敏。
 
@@ -865,7 +865,7 @@ proposalCreated(pending) + proposal 审计
 - `CredentialStatus` 不由存储层派生：凭据存于进程内，元数据表中任何一列都不含密码、口令或私钥内容。改 `authKind` / `keyPath` 后清除已存凭据的责任在命令层，尚未实现。
 - `updatedAt` / `createdAt` 为 UTC RFC3339 带毫秒（§3）。时间为元数据，不涉及秘密。
 
-验证：`cargo test --lib` 25 项通过（新增 17 项存储层测试）、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`cargo run --bin export_bindings`（bindings **无 diff**）、`pnpm typecheck`、`pnpm test`（89 项）全部通过；真实启动一次并确认数据库落盘。
+验证：`cargo test --lib` 25 项通过（新增 17 项存储层测试）、`cargo check`、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`cargo run --bin export_bindings --features export-bindings`（bindings **无 diff**）、`pnpm typecheck`、`pnpm test`（89 项）全部通过；真实启动一次并确认数据库落盘。
 
 未完成：8 个 `hosts_*` 命令实现、凭据内存后端、`hostInUse` 判定（需会话表）、known_hosts 写入（P1c）、`REAL_CONTRACT_READY` 仍为 `false`。
 
@@ -1148,7 +1148,7 @@ P4 只交付了上传。本次补上单文件下载与远端目录浏览，契�
 - **错误码复用**：没有新增错误码。目录或下载路径问题用 `remotePathDenied`，本地写入失败用 `unavailable`，槽位冲突用 `transferBusy`，令牌或建议名非法用 `invalidArgument`。`remotePathDenied` 的前端文案改为同时覆盖读写，不再写成「拒绝写入」。
 - **测试**：Rust 侧新增目录排序/截断/路径拒绝、保存令牌单次与过期、下载完成/覆盖/取消/失败、本地目录不可写不泄漏路径、prelude 失败仍发 `started` + `finished`、真实 SSH 子系统下载与目录浏览，以及上传/下载共享 `TransferRegistry` 槽位；测试用内存 SFTP 服务器实现了 `opendir` / `readdir` / `read` / 目录 `stat`。前端新增浏览导航、下载完成/取消、目录错误重试、上传占用槽位时下载禁用，mock 新增浏览不写审计、下载审计方向、共享槽位与保存令牌测试。
 
-验证：`cargo test --lib` 250 项、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`、`cargo run --bin export_bindings` 无 diff。
+验证：`cargo test --lib` 250 项、`cargo clippy --all-targets -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`、`cargo run --bin export_bindings --features export-bindings` 无 diff。
 
 未完成/风险：没有断点续传、远端删除或目录递归下载；浏览一次最多 2000 项，超出只能靠终端或缩小目录；Windows 覆盖目标存在契约允许的短暂非原子窗口，若第二次重命名失败可能丢掉旧目标；下载不做内容校验（不计算哈希），完整性只靠 SFTP 与本地 `sync_all`；符号链接按服务器语义处理，后端不解析目标；审计 best effort 意味着密钥不可用期间的下载没有审计记录；真实 SSH 主机上的原生保存框、下载取消和断开路径仍需人工验收。
 
@@ -1250,7 +1250,7 @@ P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的�
 - **非空账本但锚点缺失**同样按 `Truncated` 处理。`write_head` 用原子 rename 替换文件，真实崩溃留下的只会是**旧锚点**而不是没有锚点；因此「有行却没有 `audit.head`」是人为删除，`reconcile_head` 不再为它重建（此前重建 + 删尾可组合出一条完全通过校验的链）。
 - 命令层错误映射：`Truncated` → `internal`（「审计链尾部缺失且哈希锚点未对齐，已停止写入」），不再笼统归为「存储不可用」。因为审批与执行都走 `required` 失败关闭路径，截断后 AI 工具执行会被阻止，手工终端仍可用。
 
-验证：`cargo test --lib` **267 项全过**（新增 5 项策略回归、3 项审计回归）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`（26 文件 / 190 项）、`cargo run --bin export_bindings` 无 diff。
+验证：`cargo test --lib` **267 项全过**（新增 5 项策略回归、3 项审计回归）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`（26 文件 / 190 项）、`cargo run --bin export_bindings --features export-bindings` 无 diff。
 
 已修的相关缺陷：`startup_log_path` 在 `LOCALAPPDATA` 为空时返回 `None`，导致启动日志与 panic hook **静默失效**（正是这段代码要覆盖的场景），且使 `tests::startup_log_path_uses_the_os_data_dir` 在缺少该变量的环境里 panic。现在回退到 `%USERPROFILE%\AppData\Local`，macOS/Linux 同样忽略空值。
 

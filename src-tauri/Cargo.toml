@@ -1,6 +1,6 @@
 [package]
 name = "signet"
-version = "0.3.1"
+version = "0.3.2"
 description = "Human-approved SSH workspace with an AI that can only propose"
 authors = ["Signet"]
 edition = "2021"
@@ -9,6 +9,19 @@ rust-version = "1.90"
 # `cargo run` refuses to pick one and `tauri dev` / `tauri build` fail with
 # "could not determine which binary to run". The desktop app is the default.
 default-run = "signet"
+
+# `export_bindings` is a developer tool, not an app binary. Because it lives in
+# `src/bin`, Tauri's bundler would otherwise copy it into the macOS `.app` and
+# fail: only the default-run binary is built, so that file does not exist.
+# `required-features` keeps it out of normal builds. Run it with:
+#   cargo run --bin export_bindings --features export-bindings
+[features]
+export-bindings = []
+
+[[bin]]
+name = "export_bindings"
+path = "src/bin/export_bindings.rs"
+required-features = ["export-bindings"]
 
 [lib]
 name = "signet_lib"

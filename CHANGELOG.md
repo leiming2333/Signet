@@ -6,6 +6,12 @@
 
 > 当前仓库只有 `0.2.0` 一个版本线，且尚未发布正式 tag。`0.1.x` 是改名前的 **SSHAI**，identifier 为 `com.sshai.app`。
 
+## [0.3.2] - 2026-12-07
+
+### 修复
+
+- **macOS 打包**：`export_bindings` 是开发工具，不应装进应用。它在 `src/bin` 下被 Tauri 当作第二个应用二进制，macOS 打包时因该文件未构建而失败。现在通过 `required-features = ["export-bindings"]` 排除在默认构建之外；生成 bindings 改用 `cargo run --bin export_bindings --features export-bindings`。
+
 ## [0.3.1] - 2026-12-07
 
 ### 修复

@@ -136,7 +136,7 @@ cargo check
 cargo test --lib     # 291 unit tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
-cargo run --bin export_bindings   # regenerate src/bindings.ts
+cargo run --bin export_bindings --features export-bindings   # regenerate src/bindings.ts
 ```
 
 > If crates.io is slow on mainland China networks, configure the rsproxy mirror in `~/.cargo/config.toml`.

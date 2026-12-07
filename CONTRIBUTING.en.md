@@ -51,7 +51,7 @@ CI runs the subset that works on Linux (see [`.github/workflows/ci.yml`](.github
 
 1. Write the new or changed command / parameters / return / errors / events in `contract.md`
 2. Define the types and commands in Rust, with parameter validation, permission checks and tests
-3. Run `cargo run --bin export_bindings` to regenerate `src/bindings.ts` and confirm the diff contains only expected changes
+3. Run `cargo run --bin export_bindings --features export-bindings` to regenerate `src/bindings.ts` and confirm the diff contains only expected changes
 4. Update the mock adapter (`src/lib/runtime/mock.ts` and `src/lib/runtime/mock/`) and the contract inventory test (`src/lib/runtime/contract.test.ts`)
 5. Consume the new bindings in the frontend
 
