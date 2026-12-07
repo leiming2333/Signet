@@ -17,6 +17,24 @@ Tauri 2 + Rust + React 19 的桌面 SSH 工作区。当前仓库已打通真实�
 
 目标行为和安全约束以 `PRD.md`、`contract.md`、`AGENTS.md` 为准。`src/bindings.ts` 是由 tauri-specta 生成的契约文件，不能手改；生成物存在不代表对应 Rust 业务能力已实现。
 
+## 项目截图
+
+> 截图来自 mock 运行时：界面、审批与审计都是真实前端状态，但不会连接真实主机或执行真实命令。
+
+![连接后工作区：终端、AI 对话与逐条审批](docs/screenshots/04-approval.png)
+
+| 主机与连接资产 | 首次连接确认主机指纹 |
+|---|---|
+| ![主机页](docs/screenshots/01-hosts.png) | ![指纹确认](docs/screenshots/02-fingerprint.png) |
+
+| 只读审计与哈希链校验 | 多供应商、默认模型与 API Key |
+|---|---|
+| ![审计页](docs/screenshots/05-audit.png) | ![设置页](docs/screenshots/06-settings.png) |
+
+**模型清单**：手动增删、从提供方导入、逐模型自检；只有清单中的模型可以被发送或自检。
+
+![模型清单](docs/screenshots/07-settings-models.png)
+
 ## 为什么值得一看
 
 这个项目的主线不是「让 AI 接管 SSH」，而是反过来：**把 AI 关进提议通道，把执行权留在人手里**。如果这正好是你在找的取舍，下面三点是它最实的部分：

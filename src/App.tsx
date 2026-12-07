@@ -144,7 +144,7 @@ export default function App() {
           </a>
         )}
 
-        <footer className="nav-footer">Signet 0.2 · 本地优先</footer>
+        <footer className="nav-footer">Signet 0.3 · 本地优先</footer>
       </aside>
 
       <div className="app-main">
