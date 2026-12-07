@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 
 import type {
   CredentialInput,
@@ -55,6 +55,15 @@ export function useConnectionFlow({ client, host, notify }: Options) {
    */
   const [resetToken, setResetToken] = useState(0);
 
+  /**
+   * Current session id, readable from event handlers without making them depend
+   * on `session` (a new closure per render would resubscribe on every change).
+   */
+  const sessionIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    sessionIdRef.current = session?.sessionId ?? null;
+  }, [session]);
+
   const abandonSession = useCallback(() => {
     setPhase("disconnected");
     setStatusLine("会话已断开。旧提议与旧终端 attachment 已失效，只能手动重连。");
@@ -92,11 +101,17 @@ export function useConnectionFlow({ client, host, notify }: Options) {
 
     void subscribe(client.events.sessionStatus.listen, (event) => {
       if (!active) return;
+      // Events are broadcast per session. Without this check, any other
+      // session's disconnect (another window, another host) tears down this
+      // workspace: conversation, pending proposals and terminal state.
+      if (event.sessionId !== sessionIdRef.current) return;
       if (event.state === "disconnected" || event.state === "failed") abandonSession();
     });
 
     void subscribe(client.events.terminalClosed.listen, (event) => {
       if (!active) return;
+      // Same rule: a PTY on another session closing says nothing about this one.
+      if (event.sessionId !== sessionIdRef.current) return;
       setTerminalDead(true);
       if (event.reason === "connectionLost") {
         // The transport is gone: no PTY, no approvals, no reuse of the session.

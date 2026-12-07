@@ -10,9 +10,12 @@ import WorkspacePanel from "./WorkspacePanel";
  * The model selector has two distinct operations and these tests lock the
  * difference, because conflating them is the bug that matters:
  *
- * - choosing a model applies it to **this session only** and must not touch the
- *   saved setting (contract v1.5 `ai_send_message.model`);
+ * - choosing a provider + model applies it to **this session only** and must not
+ *   touch the saved setting (contract v2.0 `ai_send_message.providerId/model`);
  * - "设为默认" is the only path that writes `settings_update_llm`.
+ *
+ * Every option is an already-saved pair; there is no free-text model entry in
+ * the chat pane.
  */
 describe("WorkspacePanel model picker", () => {
   let runtime: ReturnType<typeof mockRuntime> | null = null;
@@ -24,8 +27,11 @@ describe("WorkspacePanel model picker", () => {
   });
 
   /** A private-key host connects in the mock without a credential prompt. */
-  async function connectedPanel() {
+  async function connectedPanel(
+    configure?: (runtime: ReturnType<typeof mockRuntime>) => Promise<void>,
+  ) {
     runtime = mockRuntime();
+    if (configure) await configure(runtime);
     const host = await runtime.client.commands.hostsCreate({
       label: "模型选择测试",
       host: "model.example",
@@ -47,65 +53,76 @@ describe("WorkspacePanel model picker", () => {
     await waitFor(() => expect(screen.getByLabelText("终端")).toBeInTheDocument());
   }
 
-  it("applies a model to this session without rewriting the saved default", async () => {
+  const pair = (providerId: string, model: string) => JSON.stringify([providerId, model]);
+
+  async function defaultProvider() {
+    return (await runtime!.client.commands.settingsGet()).llm.providers[0];
+  }
+
+  it("applies a pair to this session without rewriting the saved default", async () => {
     const user = userEvent.setup();
     await connectedPanel();
+    const provider = await defaultProvider();
 
-    // Discovery succeeded in the mock, so this is a select.
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("signet-mock"));
+    await waitFor(() => expect(picker.value).toBe(pair(provider.providerId, "signet-mock")));
 
-    await user.selectOptions(picker, "qwen2.5-coder:7b");
+    await user.selectOptions(picker, pair(provider.providerId, "qwen2.5-coder:7b"));
 
-    await waitFor(() => expect(picker.value).toBe("qwen2.5-coder:7b"));
+    await waitFor(() =>
+      expect(picker.value).toBe(pair(provider.providerId, "qwen2.5-coder:7b")),
+    );
     // The override is visible as such, and offers the explicit promotion path.
     expect(screen.getByText("仅本会话")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "设为默认" })).toBeInTheDocument();
 
-    // The saved default is untouched: that is the whole point of v1.5.
+    // The saved default is untouched: that is the whole point of the override.
     const stored = await runtime!.client.commands.settingsGet();
-    expect(stored.llm.model).toBe("signet-mock");
+    expect(stored.llm.defaultModel).toBe("signet-mock");
   });
 
-  it("sends the session model with the run and leaves the default alone", async () => {
+  it("sends the session pair with the run and leaves the default alone", async () => {
     const user = userEvent.setup();
     await connectedPanel();
+    const provider = await defaultProvider();
 
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("signet-mock"));
-    await user.selectOptions(picker, "qwen2.5-coder:7b");
+    await waitFor(() => expect(picker.value).toBe(pair(provider.providerId, "signet-mock")));
+    await user.selectOptions(picker, pair(provider.providerId, "qwen2.5-coder:7b"));
 
     const send = vi.spyOn(runtime!.client.commands, "aiSendMessage");
     await user.type(screen.getByPlaceholderText(/描述要诊断的问题/), "检查磁盘使用");
     await user.click(screen.getByRole("button", { name: "发送" }));
 
-    // The override travels as the run's `model` argument, not as a settings write.
+    // The pair travels as the run's arguments, not as a settings write.
     await waitFor(() => expect(send).toHaveBeenCalled());
-    expect(send.mock.calls[0]![3]).toBe("qwen2.5-coder:7b");
+    expect(send.mock.calls[0]![3]).toBe(provider.providerId);
+    expect(send.mock.calls[0]![4]).toBe("qwen2.5-coder:7b");
     const stored = await runtime!.client.commands.settingsGet();
-    expect(stored.llm.model).toBe("signet-mock");
+    expect(stored.llm.defaultModel).toBe("signet-mock");
   });
 
   it("writes the saved default only when explicitly promoted", async () => {
     const user = userEvent.setup();
     await connectedPanel();
+    const provider = await defaultProvider();
 
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("signet-mock"));
-    await user.selectOptions(picker, "qwen2.5-coder:7b");
+    await waitFor(() => expect(picker.value).toBe(pair(provider.providerId, "signet-mock")));
+    await user.selectOptions(picker, pair(provider.providerId, "qwen2.5-coder:7b"));
     await user.click(screen.getByRole("button", { name: "设为默认" }));
 
     await waitFor(async () => {
       const stored = await runtime!.client.commands.settingsGet();
-      expect(stored.llm.model).toBe("qwen2.5-coder:7b");
+      expect(stored.llm.defaultModel).toBe("qwen2.5-coder:7b");
     });
-    // Provider and base URL are never changed by a model promotion.
+    // The provider is addressed by id; its endpoint is not re-sent or changed.
     const stored = await runtime!.client.commands.settingsGet();
-    expect(stored.llm.provider).toBe("ollama");
-    expect(stored.llm.baseUrl).toBe("http://127.0.0.1:11434");
+    expect(stored.llm.defaultProviderId).toBe(provider.providerId);
+    expect(stored.llm.providers[0].baseUrl).toBe("http://127.0.0.1:11434");
     // With the default now equal to the choice, no override remains.
     await waitFor(() => expect(screen.queryByText("仅本会话")).not.toBeInTheDocument());
-    expect(await screen.findByText(/已将 qwen2\.5-coder:7b 保存为默认模型/)).toBeInTheDocument();
+    expect(await screen.findByText(/已将 Ollama 本地 \/ qwen2\.5-coder:7b 保存为默认模型/)).toBeInTheDocument();
   });
 
   it("keeps the selector disabled while a run is streaming", async () => {
@@ -118,55 +135,57 @@ describe("WorkspacePanel model picker", () => {
     await user.type(screen.getByPlaceholderText(/描述要诊断的问题/), "检查磁盘使用");
     await user.click(screen.getByRole("button", { name: "发送" }));
 
-    // The backend pins the model when the run starts, so switching mid-run would
+    // The backend pins the pair when the run starts, so switching mid-run would
     // misreport which model is answering.
     await waitFor(() => expect(picker.disabled).toBe(true));
   });
 
-  it("falls back to free-text entry when discovery is unavailable", async () => {
+  it("marks a provider that still needs an API key", async () => {
     const user = userEvent.setup();
-    await connectedPanel();
+    await connectedPanel(async (instance) => {
+      const created = await instance.client.commands.settingsCreateProvider({
+        label: "远端 OpenAI",
+        kind: "openaiCompatible",
+        baseUrl: "https://api.example.test/v1",
+      });
+      const provider = created.llm.providers.find((item) => item.label === "远端 OpenAI")!;
+      await instance.client.commands.settingsUpdateProviderModels(provider.providerId, ["gpt-4o"]);
+    });
+    const openai = (await runtime!.client.commands.settingsGet()).llm.providers.find(
+      (provider) => provider.label === "远端 OpenAI",
+    )!;
 
-    // Force the provider query to report "unavailable": the picker must then be a
-    // text input, because a select over an empty list would silently forbid every
-    // valid model name.
-    runtime!.controls!.setFaults({ model: "providerUnavailable" });
-    await user.click(screen.getByRole("button", { name: "刷新列表" }));
+    const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
+    await user.selectOptions(picker, pair(openai.providerId, "gpt-4o"));
 
-    const input = (await screen.findByLabelText("对话模型")) as HTMLInputElement;
-    expect(input.tagName).toBe("INPUT");
-    expect(screen.getByText("列表不可用，可直接输入")).toBeInTheDocument();
-
-    // A typed name is accepted as the session model once committed. Free text is
-    // committed on blur/Enter so the field stays editable while typing.
-    await user.clear(input);
-    await user.type(input, "my-private-model:latest");
-    await user.tab();
-    await waitFor(() => expect(input.value).toBe("my-private-model:latest"));
-    expect(screen.getByText("仅本会话")).toBeInTheDocument();
+    // The warning belongs to the active provider, not to the saved default.
+    expect(await screen.findByText("缺 API Key")).toBeInTheDocument();
   });
 
   it("reports a rejected promotion inline and keeps the saved default", async () => {
     const user = userEvent.setup();
     await connectedPanel();
+    const provider = await defaultProvider();
 
     const picker = (await screen.findByLabelText("对话模型")) as HTMLSelectElement;
-    await waitFor(() => expect(picker.value).toBe("signet-mock"));
+    await waitFor(() => expect(picker.value).toBe(pair(provider.providerId, "signet-mock")));
 
     // Only the promotion path writes settings, so that is what is made to fail.
     vi.spyOn(runtime!.client.commands, "settingsUpdateLlm").mockRejectedValue(
       commandError("invalidArgument", false, { field: "model" }),
     );
 
-    await user.selectOptions(picker, "llama3.1:8b");
+    await user.selectOptions(picker, pair(provider.providerId, "llama3.1:8b"));
     await user.click(screen.getByRole("button", { name: "设为默认" }));
 
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/输入不符合要求/));
     // The session choice survives; the saved default does not move.
-    await waitFor(() => expect(picker.value).toBe("llama3.1:8b"));
+    await waitFor(() =>
+      expect(picker.value).toBe(pair(provider.providerId, "llama3.1:8b")),
+    );
     await waitFor(async () => {
       const stored = await runtime!.client.commands.settingsGet();
-      expect(stored.llm.model).toBe("signet-mock");
+      expect(stored.llm.defaultModel).toBe("signet-mock");
     });
     expect(screen.queryByText(/保存为默认模型/)).not.toBeInTheDocument();
   });

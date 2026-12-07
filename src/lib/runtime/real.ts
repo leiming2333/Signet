@@ -3,6 +3,7 @@ import { Channel, isTauri } from "@tauri-apps/api/core";
 import { commands as bindings, events as bindingEvents } from "../../bindings";
 import type { AiEvent, DownloadEvent, UploadEvent } from "../../bindings";
 import { commandError } from "../errors";
+import { orderedAiReceiver } from "./ai-sequence";
 import { listenForPayload } from "./event-adapter";
 import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } from "./types";
 
@@ -12,7 +13,7 @@ import type { BackendClient, BackendCommands, BackendEvents, RuntimeChannel } fr
  * Real mode is opened **per capability**, not globally. P1b delivered the host
  * layer, P1c the SSH session layer, P1d the PTY layer, P2 the audit ledger,
  * settings and approvals, and P3 the AI conversation with tool execution. Every
- * command in the 39-command contract is now listed here; the gate remains so a
+ * command in the 43-command contract is now listed here; the gate remains so a
  * future command cannot silently become callable before its backend lands.
  *
  * Keep this list in sync with `contract.md` §14.
@@ -58,14 +59,18 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "auditList",
   "auditGet",
   "auditVerify",
-  // Settings: non-secret LLM config in SQLite, API key in the OS keychain.
+  // Settings v2.0: multiple saved providers, per-provider keys and model lists.
   "settingsGet",
+  "settingsCreateProvider",
+  "settingsUpdateProvider",
+  "settingsDeleteProvider",
+  "settingsSetProviderApiKey",
+  "settingsClearProviderApiKey",
+  "settingsUpdateProviderModels",
   "settingsUpdateLlm",
-  "settingsSetApiKey",
-  "settingsClearApiKey",
-  // One-shot connectivity self-test against the saved provider configuration.
+  // One-shot connectivity self-test against a saved provider + saved model.
   "settingsTestLlm",
-  // Read-only discovery of the models the saved provider advertises.
+  // Read-only discovery of the models one provider advertises.
   "settingsListModels",
   // P3: AI conversation. Tool calls create proposals that require a human
   // decision; the run loop executes only after the approval and its audit row.
@@ -213,8 +218,12 @@ export function createRealClient(): BackendClient {
     channels: {
       terminal: (handler: (payload: ArrayBuffer) => void) => createTerminalChannel(handler),
       // P3 delivers the full run stream: text deltas, tool cards, proposals,
-      // approval results and one terminal `runFinished`.
-      ai: (handler: (payload: AiEvent) => void) => createChannel<AiEvent>(handler),
+      // approval results and one terminal `runFinished`. The ordering guard is
+      // applied here, not only in the mock: a duplicated or out-of-order frame
+      // from the real channel would otherwise be appended to the transcript
+      // twice, and a second `runFinished` would close a run that is still live.
+      ai: (handler: (payload: AiEvent) => void) =>
+        createChannel<AiEvent>(orderedAiReceiver(handler)),
       // v1.7: `started` / `progress` / exactly one `finished` per upload.
       upload: (handler: (payload: UploadEvent) => void) => createChannel<UploadEvent>(handler),
       // v1.8: same contract for downloads, data flows from SFTP to disk in Rust.

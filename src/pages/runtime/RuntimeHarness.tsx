@@ -115,7 +115,7 @@ export default function RuntimeHarness() {
       }
     });
     try {
-      await runtime.client.commands.aiSendMessage(sessionId, "固定 mock 诊断验证", channel, null);
+      await runtime.client.commands.aiSendMessage(sessionId, "固定 mock 诊断验证", channel, null, null);
     } catch (reason) {
       channel.dispose();
       setError(toErrorView(reason));

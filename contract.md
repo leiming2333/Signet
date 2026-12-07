@@ -1,17 +1,31 @@
-# Signet IPC 契约 v1.8
+# Signet IPC 契约 v2.0
 
 [English](contract.en.md)
 
 - 状态：目标契约，Phase 0 基线
-- 契约版本：v1.8（对 v1 的兼容修订；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道，v1.8 新增 SFTP 目录浏览与下载命令）
-- 日期：2026-12-06
-- 适用版本：Signet 0.2.x
+- 契约版本：v2.0（v2.0 是破坏性变更：移除 2 个命令、新增 6 个命令、改变 `AppSettings.llm` 的形状；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道，v1.8 新增 SFTP 目录浏览与下载命令，v1.9 为产品改名）
+- 日期：2026-12-07
+- 适用版本：Signet 0.3.x
 - 权威来源：`src-tauri` 中的 Rust 类型、命令实现和 tauri-specta 导出结果
 - 前端入口：`src/bindings.ts`
 
-这版契约描述目标行为。Rust 侧已注册并交付本契约全部 39 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传/浏览/下载、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
+这版契约描述目标行为。Rust 侧已注册并交付本契约全部 43 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传/浏览/下载、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
 
 ### 变更记录
+
+**v2.0（2026-12-07，破坏性变更。移除 2 个命令、新增 6 个命令、改变 `AppSettings.llm` 的形状；未新增事件或错误码）**
+
+单一「provider / baseUrl / model」设置无法表达多供应商与每供应商模型清单，模型名也只能手填。v2.0 把模型配置拆成三部分：**供应商**（地址、协议、密钥）、**模型清单**（用户管理的可运行模型）、**默认选择**（供应商 + 模型）。
+
+1. §6.1 移除 `settings_set_api_key` 与 `settings_clear_api_key`，新增 `settings_create_provider`（`input`）、`settings_update_provider`（`providerId`、`input`）、`settings_delete_provider`（`providerId`）、`settings_set_provider_api_key`（`providerId`、`apiKey`）、`settings_clear_provider_api_key`（`providerId`）、`settings_update_provider_models`（`providerId`、`models`）。命令数 39 → 43。
+2. §5.5 `AppSettings.llm` 改由 `LlmSettings` 表达：`providers`、`defaultProviderId`、`defaultModel`。原 `LlmProvider` 枚举更名为 `LlmProviderKind`（`openaiCompatible` / `ollama`），`LlmProvider` 现在是保存的供应商记录。`LlmSettingsInput` 由 `LlmProviderInput` 与 `LlmDefaultInput` 取代。
+3. `settings_update_llm` 只写默认选择（`defaultProviderId` + `defaultModel`），两者必须属于同一供应商且模型已在该供应商的清单中；它不再修改地址或协议。
+4. `ai_send_message` 新增可选 `providerId`，与可选 `model` 成对使用；只给 `providerId` 不给 `model` 返回 `invalidArgument`。`settings_test_llm` 与 `settings_list_models` 都新增 `providerId`；自检的候选模型必须已在清单中，模型发现结果不自动导入。
+5. 存储 schema v4：新增 `llm_providers` 与 `llm_provider_models` 两张表。v3 的单组设置一次性迁移为一个供应商 + 单模型清单；旧钥匙串账户 `llm-api-key-v1` 由该供应商继续使用，新供应商使用 `llm-api-key-v2-{providerId}`。密钥本身不读取、不复制。
+6. 每个供应商的 API Key 与保存时的 `baseUrl` 绑定；修改协议或地址会清除绑定，`apiKeyConfigured` 变为 `false`，必须重新提交。删除供应商会同时删除其模型清单与钥匙串条目。
+7. 硬性上限：供应商 20 个、每个模型清单 500 项、模型名 128 字符、名称 64 字符、`baseUrl` 2048 字符、API Key 4096 字符。模型清单去重、排序后存储；只有清单中的模型可以被发送或自检。
+
+为什么是破坏性变更：`AppSettings.llm` 的字段形状改变，且两个命令被移除。前端必须使用重新生成的 bindings；旧前端无法与 v2.0 后端通信。
 
 **v1.9（2026-12-06，产品改名，未修改任何命令、入参、返回、事件或错误码）**
 
@@ -21,7 +35,7 @@
 - 系统钥匙串服务名变为 `com.signet.app`，账户名不变（`audit-master-v1` / `llm-api-key-v1` / `host-credential-v1-{hostId}`）。
 - 启动时执行一次性迁移（`src-tauri/src/migration.rs`）：**复制**旧目录的 `sshai.db` 与 `audit.head`，并把旧服务名下的钥匙串条目复制到新服务名下。旧数据与旧条目**一律保留不删**，失败时可回退到旧版本。
 - 数据库迁移失败会中止启动（不允许在空库上继续，否则表现为数据丢失）；钥匙串迁移失败只报告，审计随之失败关闭。
-- **以下内容冻结，改名不得触碰**，否则已有审计链立即无法校验：HKDF `info`（`sshai-audit-chain-v1` / `sshai-audit-command-v1`）、哈希链域分隔符（`sshai-audit-v1`）、锚点 HMAC 域分隔符（`sshai-audit-head-v1`）、`POLICY_VERSION`（`sshai-policy-p2b-1`）。它们是**磁盘格式的一部分**，不是品牌。
+- **以下内容冻结，改名不得触碰**，否则已有审计链立即无法校验：HKDF `info`（`sshai-audit-chain-v1` / `sshai-audit-command-v1`）、哈希链域分隔符（`sshai-audit-v1`）、锚点 HMAC 域分隔符（`sshai-audit-head-v1`）。它们是**磁盘格式的一部分**，不是品牌。`POLICY_VERSION`（现为 `sshai-policy-p2b-2`）的 `sshai` 前缀同样冻结，但版本号本身随规则表 bump（§14.29）：它是「按哪套规则表判断」的标签，不是格式常量。
 
 **v1.1（2026-11-25，兼容修订，未修改既有命令名、入参名或错误码集合）**
 
@@ -153,7 +167,7 @@
 - 时间使用 UTC RFC3339，带毫秒，例如 `2026-11-25T08:30:00.000Z`。
 - ID 使用 UUID v4 字符串。前端不得解析 ID 内容，只把它当不透明标识。
 - `Option<T>` 序列化为 `null`；输入里的可选字段可以省略，后端按 `null` 处理。
-- 除 `CredentialInput`、`settings_set_api_key` 的参数外，任何请求、响应、事件都不得携带秘密。
+- 除 `CredentialInput`、`settings_set_provider_api_key` 的参数外，任何请求、响应、事件都不得携带秘密。
 
 ### 3.1 输入限制
 
@@ -169,7 +183,7 @@
 | 对话文本 | 1–65536 字符，UTF-8 |
 | 终端写入 | 1–65536 字节，UTF-8 |
 | cols / rows | cols 20–1000，rows 5–500 |
-| 审计分页 | limit 1–100，默认 50 |
+| 审计分页 | limit 1–200，默认 50（以 §10 的 `audit_list` 为准；两处必须一致） |
 | 终端输出块 | 单块不超过 32 KiB |
 | 终端未确认窗口 | 1 MiB |
 | 审批有效期 | 120 秒 |
@@ -322,10 +336,14 @@ type CommandError = {
 - `AuditQuery`：可选过滤 `hostId`、`sessionId`、`kind`、`outcome`、`from`、`to`、`cursor`、`limit`。
 - `AuditPage`：`entries` 和 `nextCursor`，按 `seq` 倒序。
 - `AuditVerification`：`valid`、`checkedEntries`、`firstBrokenSeq`、`keyAvailable`、`checkedAt`。`valid` 只有在链完整、密文完整、密钥可用且截断锚点一致时才为 `true`；`firstBrokenSeq` 可以指向一个已不存在的序号（尾部被删除时）。
-- `AppSettings`：`llm`、`policyVersion`、`auditKeyStatus`。`llm` 只含 `provider`、`baseUrl`、`model`、`apiKeyConfigured`。
-- `LlmSettingsInput`：`provider`、`baseUrl`、`model`，不含 API Key。
+- `AppSettings`：`llm`、`policyVersion`、`auditKeyStatus`。`llm` 是下面的 `LlmSettings`。
+- `LlmProviderKind`（v2.0）：`openaiCompatible` 或 `ollama`。v1 里这个枚举叫 `LlmProvider`；现在 `LlmProvider` 指保存的供应商记录。
+- `LlmProvider`（v2.0）：`providerId`、`label`、`kind`、`baseUrl`、`apiKeyConfigured`、`models`、`createdAt`、`updatedAt`。`models` 是该供应商已保存的模型清单，已去重、按名称排序、最多 500 项。`apiKeyConfigured` 只在「钥匙串里有密钥」且「端点与保存密钥时一致」时为 `true`。该类型永远不含密钥。
+- `LlmSettings`（v2.0）：`providers`、`defaultProviderId`（没有供应商时为 `null`）、`defaultModel`（未设置时为空字符串）。默认模型必须属于 `defaultProviderId` 指向的供应商；删除该供应商会清空默认选择。
+- `LlmProviderInput`（v2.0）：`label`、`kind`、`baseUrl`。不含 API Key；额外字段被拒绝，防止把该命令变成写密钥的入口。
+- `LlmDefaultInput`（v2.0）：`defaultProviderId`、`defaultModel`。不含 API Key。
 - `LlmTestResult`：模型连通性自检结果。`latencyMs` 是一次最小请求的往返耗时（毫秒）；`replyPreview` 是模型回复经后端脱敏后的预览，最多 200 字节，不含提示词、地址或密钥。
-- `LlmModelCatalog`（v1.5）：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端应回退到自由输入而不是声称「没有模型」）。查询只使用已保存配置，不接收前端传入的地址或密钥。
+- `LlmModelCatalog`：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端应提示不可用并保留手动添加，而不是声称「没有模型」）。`models` **不是**可运行列表：只有用户显式保存到某供应商的清单后，模型才能被发送或自检。
 
 ### 5.6 文件传输（上传、浏览与下载）
 
@@ -392,18 +410,22 @@ type CommandError = {
 | `terminal_ack` | `sessionId`, `bytes` | `void` | — | P1 |
 | `terminal_detach` | `sessionId` | `void` | — | P2 |
 | `ai_conversation_get` | `sessionId` | `ConversationView` | `notFound` | P3 |
-| `ai_send_message` | `sessionId`, `text`, `onEvent`, `model` | `AiRunHandle` | `invalidArgument`, `notFound`, `runBusy`, `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `contextTooLarge` | P3 |
+| `ai_send_message` | `sessionId`, `text`, `onEvent`, `providerId`, `model` | `AiRunHandle` | `invalidArgument`, `notFound`, `runBusy`, `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `contextTooLarge`, `credentialStoreUnavailable` | P3 |
 | `ai_cancel_run` | `runId` | `void` | `runNotFound` | P3 |
 | `approval_decide` | `proposalId`, `decision` | `ApprovalResult` | `approvalNotFound`, `approvalExpired`, `approvalAlreadyDecided`, `decisionNotAllowed`, `scopeNotAllowed`, `policyDenied`, `commandChanged`, `unavailable` | P2 |
 | `audit_list` | `query` | `AuditPage` | `invalidArgument`, `auditUnavailable` | P2 |
 | `audit_get` | `entryId` | `AuditEntry` | `notFound`, `auditUnavailable` | P2 |
 | `audit_verify` | — | `AuditVerification` | `auditUnavailable` | P2 |
-| `settings_get` | — | `AppSettings` | `internal` | P1 |
-| `settings_update_llm` | `input` | `AppSettings` | `invalidArgument`, `invalidProvider` | P3 |
-| `settings_set_api_key` | `apiKey` | `AppSettings` | `invalidArgument`, `credentialStoreUnavailable` | P3 |
-| `settings_clear_api_key` | — | `AppSettings` | `credentialStoreUnavailable` | P3 |
-| `settings_test_llm` | `model` | `LlmTestResult` | `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `contextTooLarge`, `modelRefused`, `timeout` | P3 |
-| `settings_list_models` | — | `LlmModelCatalog` | `providerNotConfigured`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `timeout` | P3 |
+| `settings_get` | — | `AppSettings` | `internal`, `credentialStoreUnavailable` | P1 |
+| `settings_create_provider` | `input` | `AppSettings` | `invalidArgument`, `conflict`, `credentialStoreUnavailable`, `internal` | v2.0 |
+| `settings_update_provider` | `providerId`, `input` | `AppSettings` | `invalidArgument`, `notFound`, `conflict`, `credentialStoreUnavailable`, `internal` | v2.0 |
+| `settings_delete_provider` | `providerId` | `AppSettings` | `notFound`, `credentialStoreUnavailable`, `internal` | v2.0 |
+| `settings_set_provider_api_key` | `providerId`, `apiKey` | `AppSettings` | `invalidArgument`, `notFound`, `credentialStoreUnavailable`, `internal` | v2.0 |
+| `settings_clear_provider_api_key` | `providerId` | `AppSettings` | `notFound`, `credentialStoreUnavailable`, `internal` | v2.0 |
+| `settings_update_provider_models` | `providerId`, `models` | `AppSettings` | `invalidArgument`, `notFound`, `credentialStoreUnavailable`, `internal` | v2.0 |
+| `settings_update_llm` | `input` | `AppSettings` | `invalidArgument`, `notFound`, `credentialStoreUnavailable`, `internal` | P3 |
+| `settings_test_llm` | `providerId`, `model` | `LlmTestResult` | `invalidArgument`, `notFound`, `providerNotConfigured`, `credentialStoreUnavailable`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `contextTooLarge`, `modelRefused`, `timeout` | P3 |
+| `settings_list_models` | `providerId` | `LlmModelCatalog` | `notFound`, `providerNotConfigured`, `credentialStoreUnavailable`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `timeout` | P3 |
 
 ### 6.2 主机命令语义
 
@@ -423,6 +445,7 @@ type CommandError = {
 - `terminal_attach` 在已连接的 SSH 会话上打开 PTY，终端类型 `xterm-256color`。一个会话同时只能有一个 PTY attachment。
 - `terminal_attach` 的 `output` 是本次 attachment 专用的通道。通道断开或 `terminal_detach` 后，后端停止读取并关闭 shell，但保留 SSH 会话供 AI 工具使用。
 - `terminal_write` 只接受人类键入或粘贴的文本，不做命令解析，不执行命令。后端按 UTF-8 字节数校验 64 KiB 上限。
+- **`terminal_write` 是明确的信任边界，不是遗漏**：它是「人在键盘上打字」这条通道，因此**不产生提议、不弹原生确认、不写 proposal / approval / execution 审计**。这意味着——与 AI 工具执行路径不同——被攻陷的 webview 可以在已 attach 的会话上以用户权限发送任意字节，并且事后只能从 `connection` 记录推断会话活跃期。这是所有 SSH 客户端的共同前提（终端就是输入通道），本项目选择保留它，代价是「webview 不可信」这条假设在终端通道上不成立。若需要更强的保证，应作为独立变更引入终端输入的轻量人因门槛或 `terminalInput` 审计（只记长度与哈希、不记内容），不要把它当成可以悄悄补上的缺省项。
 - 前端在转发 xterm `onData` 前，对含换行或超过 4 KiB 的单次输入要求二次确认；确认前不写入 PTY。这是人工输入路径的防误触，不是命令策略，也不改变后端只做长度校验的边界。
 - `terminal_resize` 只调整 PTY 尺寸；后端对 cols/rows 做下限和上限 clamp。
 - `terminal_ack` 的 `bytes` 是累计确认字节数。后端把大于已发送量的值截断到已发送量；旧 ack 不报错。
@@ -434,6 +457,7 @@ type CommandError = {
 
 - 一个会话同一时间只能有一个 AI run。重复发送返回 `runBusy`。
 - `ai_send_message` 先校验会话、模型配置和文本长度，再返回 `AiRunHandle`；模型请求在后台运行，事件通过 `onEvent` 通道发送。
+- 模型选择是 `providerId` + `model` 一对（v2.0）：两者都省略时使用保存的默认选择；只给 `providerId` 返回 `invalidArgument`（`field: "model"`）；只给 `model` 时使用默认供应商。模型必须在该供应商的已保存清单中，否则返回 `invalidArgument`（`field: "model"`）。同一 run 的所有模型轮次（含工具调用后的续轮）使用同一对供应商与模型；地址、协议与密钥在每次调用时从设置和钥匙串重新读取，不缓存。
 - 会话的对话只存在内存里，`session_close` 后删除。MVP 不做跨会话历史。
 - 后端从脱敏后的系统信息、工具结果和对话消息组装上下文。前端不得上传终端滚动缓冲或原始输出。
 - `ai_cancel_run` 立即标记 run 为取消，停止读取模型流，拒绝所有待决提议；已完成或已拒绝的提议不变。待决提议的取消由 run loop 统一收口，命令层不直接解决提议。
@@ -455,12 +479,17 @@ type CommandError = {
 - `audit_list` 按 `seq` 倒序，`cursor` 是后端生成的不透明字符串。前端不得解析或构造 cursor。
 - `audit_get` 只返回脱敏命令和哈希，不返回命令密文。
 - `audit_verify` 全量校验，MVP 不提供分页校验。数据量大时 UI 显示进度态并允许取消界面等待，但不能取消后端校验。
-- `settings_update_llm` 的 `baseUrl` 只接受 `http://` 或 `https://`。非本机地址必须用 HTTPS；URL 里不能带用户名、密码或查询串中的密钥。
-- `settings_set_api_key` 只写钥匙串，返回的 `AppSettings` 只带 `apiKeyConfigured: true`。任何日志、错误、事件都不能回显 key。
-- `settings_clear_api_key` 幂等。
-- `settings_test_llm` 使用**已保存**的模型配置，不读取前端表单值；未保存的修改必须先保存再自检。`model` 为 `null` 或空字符串时使用已保存的默认模型；非空时只覆盖这一次自检的模型名（校验规则同 `settings_update_llm`），provider、baseUrl 与 API Key 仍取已保存值，且不写回设置。**候选名优先**：默认模型为空时，只要提供非空 `model` 仍可自检（这正是「保存前验证候选名」的用途）；只有既无候选名又没有默认模型时才失败关闭。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；模型或 Key 未配置时失败关闭返回 `providerNotConfigured`，不发请求。
-- `settings_list_models`（v1.5）用**已保存**配置向 provider 查询模型列表：Ollama 走 `GET {baseUrl}/api/tags`，OpenAI 兼容走 `GET {baseUrl}/models`。只读取模型标识，不返回任何其他字段；结果去重、排序并截断到 500 项。查询失败时返回 `source: "unavailable"` 并带空列表，**不**伪造空列表为「该 provider 没有模型」。该命令总超时 8 秒，不写设置、不写审计、不创建会话。**模型名不是前置条件**：全新安装（默认模型为空）也能拉取列表，因为该命令的用途是帮用户挑一个模型；地址不合法或 OpenAI 兼容缺 Key 仍在发请求前失败关闭。
-- `ai_send_message` 的可选 `model`（v1.5）只作用于该 run：它替换当次请求的模型名，不写回设置、不影响后续 run，也不改变设置页显示的默认模型。空字符串或纯空白等同于未提供（使用已保存的默认模型）；非空时按 §6.6 的模型名规则校验，失败返回 `invalidArgument` 且 `field` 为 `model`。同一 run 的所有模型轮次（含工具调用后的续轮）使用同一个模型。
+- `baseUrl` 只接受 `http://` 或 `https://`。非本机地址必须用 HTTPS；URL 里不能带用户名、密码或查询串中的密钥。该规则对创建、修改供应商以及每次运行前的复算都生效。
+- `settings_create_provider` 校验名称（1–64 字符、无控制字符、不区分大小写唯一）与 `baseUrl`，并限制最多 20 个供应商。新供应商**不会**自动成为默认：默认选择只能由 `settings_update_llm` 显式修改，避免新地址悄悄接管可用配置。
+- `settings_update_provider` 修改名称、协议或地址。协议或地址变化会清除该供应商的密钥端点绑定（钥匙串条目保留但不再可用），`apiKeyConfigured` 变为 `false`，必须重新提交密钥。
+- `settings_delete_provider` 删除供应商、其模型清单（外键级联）和钥匙串中的 API Key。钥匙串删除失败时整个删除失败：留下一个「供应商已不存在、密钥无法再清除」的条目比拒绝删除更糟。若被删除的是默认供应商，默认选择一并清空。
+- `settings_set_provider_api_key` 只写该供应商的钥匙串账户，并把当时的 `baseUrl` 记录为绑定；返回值只带 `apiKeyConfigured: true`。任何日志、错误、事件或返回值都不能回显密钥。若端点绑定写入失败，刚写入的密钥会被删除，避免出现没有绑定的可用密钥。
+- `settings_clear_provider_api_key` 幂等：没有密钥也返回成功，并清除端点绑定。
+- `settings_update_provider_models` 用提交的数组**整体替换**该供应商的模型清单：去空白、丢弃不可用名称、去重、按名称排序、最多 500 项。若被替换的是当前默认模型且新清单不包含它，命令返回 `invalidArgument`（`field: "models"`），不写入任何内容——否则会留下一个无法发送的默认模型。清单为空是允许的，但该供应商随之不可用于发送或自检。
+- **只有已保存清单中的模型可运行**：`ai_send_message` 与 `settings_test_llm` 都按清单校验模型名。模型发现（`settings_list_models`）的结果不会自动变成可运行项，必须由用户显式保存。
+- `settings_update_llm` 只设置默认选择：`defaultProviderId` 必须存在，`defaultModel` 必须已在该供应商的清单中，两者不匹配返回 `invalidArgument`。它不再接受 `baseUrl` 或 `kind`。
+- `settings_test_llm` 使用**已保存**的供应商配置，不读取前端表单值；未保存的修改必须先保存再自检。`providerId` 必填。`model` 为 `null` 或空字符串时：若该供应商是默认供应商且有默认模型，用默认模型；否则若它只有一个模型，用该模型；都不满足时返回 `providerNotConfigured` 并提示先保存模型清单。非空时必须是该供应商清单中的模型，否则返回 `invalidArgument`（`field: "model"`）。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；地址不合法、OpenAI 兼容缺 Key 时失败关闭返回 `providerNotConfigured`，不发请求。
+- `settings_list_models` 用**已保存**的供应商配置查询模型列表：Ollama 走 `GET {baseUrl}/api/tags`，OpenAI 兼容走 `GET {baseUrl}/models`。它只解析端点，不要求已保存模型（该命令的用途正是帮用户构建清单）。只读取模型标识，不返回任何其他字段；结果去重、排序并截断到 500 项。查询失败时返回 `source: "unavailable"` 并带空列表，**不**伪造空列表为「该 provider 没有模型」。该命令总超时 8 秒，不写设置、不写审计、不创建会话，也不自动导入结果。
 
 ### 6.7 文件上传命令语义
 
@@ -721,7 +750,7 @@ proposalCreated(pending) + proposal 审计
 
 ## 12. Mock 对齐
 
-- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 39 个命令和 3 个事件。
+- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 43 个命令和 3 个事件。
 - Mock 的错误码、状态机、审批限制、审计字段必须和本契约一致；可以简化耗时，但不能放宽安全规则。
 - Mock 的原生确认用明确标注“模拟系统确认”的独立对话框表示，不能直接自动批准。
 - Mock 收到密码、口令或 API Key 时只校验非空，立即丢弃，只保留 `configured` 布尔值。
@@ -733,7 +762,8 @@ proposalCreated(pending) + proposal 审计
 
 - 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
 - 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
-- 命令面测试：39 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 命令面测试：43 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 供应商与模型清单：新供应商不会接管默认；重名（不区分大小写）返回 `conflict`；修改协议或地址后 `apiKeyConfigured` 变为 `false`；删除默认供应商会清空默认；移除当前默认模型被拒绝且不写入；不在清单中的模型不能发送或自检；发现结果不自动导入。
 - 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`；遗留 `api.ts` 已删除，没有迁移债豁免。
 - 事件清单测试：三个事件名和载荷类型一致，AI 通道事件与上传通道事件都是判别联合。
 - 高危拦截：critical 提议的 `allowedDecisions` 不含 scope；UI 不渲染该按钮；直接请求 scope 返回 `decisionNotAllowed`。
@@ -757,8 +787,8 @@ proposalCreated(pending) + proposal 审计
 
 | 能力 | 当前 | 目标阶段 |
 |---|---|---|
-| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（39 命令 / 3 事件 / 45 错误码） | 完成 |
-| 命令注册与错误模型 | 39 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
+| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（43 命令 / 3 事件 / 45 错误码） | 完成 |
+| 命令注册与错误模型 | 43 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
 | PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
 | 主机 CRUD、凭据 | P1b 完成主机 CRUD 与 SQLite 持久化；凭据默认只放内存，用户显式选择 `persist: true` 时写入系统钥匙串。`CredentialStatus.persisted` 如实反映，读取失败返回 `credentialStoreUnavailable`，不静默降级。修改认证方式/私钥路径、清除凭据和删除主机会尝试移除钥匙串条目 | 完成 |
@@ -768,9 +798,9 @@ proposalCreated(pending) + proposal 审计
 | 文件上传（SFTP） | P4 完成：`russh-sftp` 子系统复用现有 SSH 传输；本地路径只来自原生选择框，webview 只拿一次性令牌；`upload_start` / `upload_cancel` 与 `Channel<UploadEvent>` 进度；默认不覆盖已存在文件；写 `fileTransfer` 审计（best effort） | 完成 |
 | 目录浏览与下载（SFTP） | P5 完成：`remote_list_dir` 规范化远端目录并返回最多 2000 项；保存框只回传 `saveToken`，下载先写同目录临时文件再替换目标；`download_start` / `download_cancel` 与 `Channel<DownloadEvent>` 进度；上传与下载共用一个会话传输槽位；写 `fileTransfer` 审计（best effort），浏览不写审计 | 完成 |
 | 审计、哈希链、加密命令 | P2a + P3 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现；连接、提议、审批、执行写真实记录，提议/批准/执行启动失败关闭 | 完成 |
-| 设置、BYOK、Ollama | 设置后端完成：5 个 `settings_*` 命令真实实现。非秘密配置（provider / baseUrl / model）存 SQLite `settings` 表（schema v3），API Key 只写系统钥匙串、只回读 `apiKeyConfigured`；`auditKeyStatus` 由审计密钥实际可用性派生。`settings_test_llm` 用已保存配置发一次最小自检请求，不写对话或审计。LLM 调用由 P3 消费这些配置 | 完成 |
+| 设置、BYOK、Ollama | 设置后端完成（v2.0）：10 个 `settings_*` 命令真实实现。供应商与模型清单存 SQLite `llm_providers` / `llm_provider_models`（schema v4），API Key 按供应商写入系统钥匙串、只回读 `apiKeyConfigured`；密钥与保存时的 `baseUrl` 绑定，地址或协议变化即失效。默认选择由 `settings_update_llm` 单独维护；模型发现结果需显式保存后才能运行。`settings_test_llm` 对指定供应商的已保存模型发一次最小自检请求，不写对话或审计。LLM 调用由 P3 消费这些配置 | 完成 |
 
-| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 39 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
+| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 43 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
 
 契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
 
@@ -1185,3 +1215,110 @@ P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的�
 补充（同次交付内修复）：树是**按会话**的状态，断线 / 重连时 hook 会整体清空（`resetToken` 变化即 `setState(initial)`），但视图选择（列表 / 树）是面板自己的 state，二者会脱节——重连后用户仍停在「树」视图，却看到「尚未打开目录树」。现在「树」视图在根为空且可浏览时会按当前路径自动重新打开。这条由 `useTransfer.tree.test.ts` 的三项覆盖：树加载并保留展开分支、会话代际变化时整棵树被清空（不残留旧会话的路径与权限假设）、已加载节点不重复请求。测试总数因此为 26 文件 / **190 项**。
 
 未完成/风险：树只做了「展开/折叠」，没有全选、递归下载、排序切换或搜索；展开的节点不做自动刷新，远端文件变化后需要点该分支的刷新；极深目录会因缩进占用横向空间（已限制单列最小宽度）；`remote_list_dir` 的 2000 项上限对超大目录仍然生效，树不绕过它。
+
+### 14.29 策略漏判与审计锚点回退（2026-12-07）
+
+外部审查发现两处会削弱既定安全语义的缺陷，均已修复并有回归测试。**没有新增 command、event、错误码或字段**，`export_bindings` 无 diff；`POLICY_VERSION` 从 `sshai-policy-p2b-1` 升为 `sshai-policy-p2b-2`（规则表变了，必须让历史审计行能区分「旧规则下的判断」）。
+
+**一、词法器漏判命令替换，可被范围授权放大**
+
+`policy` 的 `lex()` 有三个漏洞，共同后果是「危险命令被评成低/中危，并且提供 `allowConversationScope`」：
+
+| 输入 | 修复前 | 修复后 |
+|---|---|---|
+| `echo "$(rm -rf /home/user)"` | Low + 可授权 | High，无 scope |
+| ``echo "`id`"`` | Low + 可授权 | High，无 scope |
+| `echo hi > >(curl … \| sh)` | Medium + 可授权 | High，无 scope |
+| `cat < <(curl …)` | Low + 可授权 | High，无 scope |
+| `ls -l 2>&1` | Medium + `WriteFile` | Low，无 `WriteFile` |
+
+根因：双引号分支只处理转义与闭合，对 `$(...)` 和反引号不做检查（Bash 中双引号**不抑制**替换）；`>` 分支把 `>(cmd)` 当作重定向目标；`<` 只识别 `<<`；`2>&1` 被当成写文件。修法是让这三类语法都进 fail-closed 的 `dynamic` 分支，并把 fd 复制（`>&N`、`>&-`）识别为非写入。
+
+**二、重定向目标不参与风险与范围键**
+
+`is_system_path` 只覆盖 `/etc /usr /boot /bin /sbin /lib /var/lib`，于是 `echo ok > ~/.ssh/authorized_keys`、`cp evil ~/.bashrc` 都算 Medium 且可授权，而且**作用域键只由命令名决定**（`read:echo`），一条在 `/tmp` 上批的「同类」授权可以复用到写入登录凭据。现在：
+
+- 重定向目标与 `cp/mv/install/touch/mkdir/ln/tee/truncate` 的目标共用同一套 `write_level`：命中系统路径或**持久化路径**（`~/.ssh`、`~/.gnupg`、shell 启动文件、crontab spool、systemd/autostart、`/root`、`~/.config`、`~/.local/bin`）一律 High 且不提供 scope。
+- `targetFamily` 在存在写目标时改为**由目标派生**（`path:~/.ssh`、`path:shell-startup`、`path:/var/spool/cron`、`path:/root`，普通路径为 `path:/tmp/a`），多个目标为 `write:multiple`。范围键因此不再把「写 A」和「写 B」当成同类。
+- `>>` 追加与 `>` 同等评分；`> /dev/sd*`、`/dev/nvme*`、`/dev/hd*` 仍为 Critical。
+
+**三、审计锚点可被下一次正常追加倒退**
+
+`append` 提交后无条件 `write_head(seq, hash)`，没有与已有锚点比较。`verify` 能发现「锚点 seq > 库内 max」的截断，但只要进程继续工作，下一次追加会写入一个**更小的 seq** 覆盖锚点，`verify` 立刻恢复 `valid: true`，截断证据永久消失（已用测试实测复现）。修复：
+
+- `append` 在写任何东西之前先比对锚点：`anchor.seq > 库内 max` → 返回新增的 `AuditError::Truncated`，拒绝写入，链保持可见损坏。
+- **非空账本但锚点缺失**同样按 `Truncated` 处理。`write_head` 用原子 rename 替换文件，真实崩溃留下的只会是**旧锚点**而不是没有锚点；因此「有行却没有 `audit.head`」是人为删除，`reconcile_head` 不再为它重建（此前重建 + 删尾可组合出一条完全通过校验的链）。
+- 命令层错误映射：`Truncated` → `internal`（「审计链尾部缺失且哈希锚点未对齐，已停止写入」），不再笼统归为「存储不可用」。因为审批与执行都走 `required` 失败关闭路径，截断后 AI 工具执行会被阻止，手工终端仍可用。
+
+验证：`cargo test --lib` **267 项全过**（新增 5 项策略回归、3 项审计回归）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`（26 文件 / 190 项）、`cargo run --bin export_bindings` 无 diff。
+
+已修的相关缺陷：`startup_log_path` 在 `LOCALAPPDATA` 为空时返回 `None`，导致启动日志与 panic hook **静默失效**（正是这段代码要覆盖的场景），且使 `tests::startup_log_path_uses_the_os_data_dir` 在缺少该变量的环境里 panic。现在回退到 `%USERPROFILE%\AppData\Local`，macOS/Linux 同样忽略空值。
+
+未完成/风险：词法器仍是启发式而非真正的 shell 解析器——`IFS` 变形、`$'\x63'` 十六进制转义、`${x#...}` 等展开仍可能构造出静态不可见的命令，它们不会命中 `dynamic`，但未知命令本就按 High 处理，风险上限是「多一次确认」而不是「少一次确认」；本修复保证的是「不再出现低危 + 可范围授权」。`>!`、`&>` 等 bash/zsh 扩展未被单独建模，同样落在未知命令的 High 兜底里。范围授权的作用域键改动会让升级前已授予的 scope 因 family 变化而不再命中（表现为重新弹一次确认），这是有意为之。
+
+### 14.30 剩余风险收敛（2026-12-07）
+
+§14.29 之后继续处理审查发现的其余问题。**没有新增 command、event、错误码或字段**，`export_bindings` 无 diff。
+
+**1. API Key 与端点绑定（v1.9）**
+
+此前 API Key 在钥匙串里只有一条全局记录，与 `baseUrl` 无关。把 `baseUrl` 改成任意 HTTPS 主机后，`settings_test_llm` / `settings_list_models` / `ai_send_message` 都会把原 Key 作为 `Authorization: Bearer` 发给新主机 —— 界面上没有任何提示，而 mock 反而在切换时会清空标志，导致测试永远复现不出这个面。
+
+现在 `settings_set_api_key` 在保存时把**当时的 `baseUrl`** 写进非秘密配置 `llm.api_key_endpoint`；`settings_update_llm` 一旦发现 `baseUrl` 变化就清除该绑定；`settings_snapshot` 的 `apiKeyConfigured` 由「钥匙串里有 Key」**且**「端点与绑定一致」共同派生。端点改了就显示「未配置」，用户必须重新提交 —— 这正好是他被告知密钥去哪了的时刻。清除 Key 时同步清除绑定。
+
+**2. capability 收窄到最小集合**
+
+`core:default` 展开包含 `core:event:allow-emit` / `allow-emit-to`（被攻陷的 webview 可伪造 `audit-appended` / `session-status` 污染 UI 状态）与 `core:webview:allow-internal-toggle-devtools`（release 下开 devtools），以及大量 `core:window` 只读项。前端实际只用「监听 3 个事件」，因此 `capabilities/default.json` 改为只含 `core:event:allow-listen` 与 `core:event:allow-unlisten`。契约清单测试新增一条断言钉住它（禁止 `core:default`、禁止任何 `emit` / `devtools` / `core:webview` / `core:window`）。
+
+**3. AI 事件顺序守卫接进 real 通道**
+
+`orderedAiReceiver`（去重、丢弃乱序、`runFinished` 唯一）此前只接在 mock 的 `channels.ai` 上，real 是裸 `createChannel`。AGENTS §7.1 的「重复 seq 忽略、乱序忽略、`runFinished` 只处理一次」因此在 real 模式完全没生效 —— 重复帧会把同一段文本追加两次，第二个 `runFinished` 会关掉仍在进行的 run。现在 real 的 `ai` 通道同样走该守卫，并有测试断言这条接线。
+
+**4. 事件监听按当前会话过滤**
+
+`session-status` 与 `terminal-closed` 是逐会话广播的，但工作区的处理函数只看 `state` / `reason`，不比对 `sessionId`。结果是任一其他会话断线都会清空当前工作区的对话、待决提议与终端状态。现在两个处理函数都用 `sessionIdRef` 先做比对，不匹配直接忽略。
+
+**5. 离开工作区不再遗留会话与运行**
+
+- `useConversation` 增加了卸载清理：取消进行中的 run 并释放通道。此前离开工作区只丢掉组件，后端继续向已消失的组件推流，run 结束后留下一条 120 秒 TTL 的待决提议。
+- 连接页的「返回主机」改为走与已连接视图相同的 `leave()` 路径。此前它直接 `onExit`，在 `phase` 已是 `disconnected` / `failed` 但后端仍持有会话时跳过 `session_close`，留下孤儿会话与连接槽位。
+
+**6. 配置与一致性缺口**
+
+- `tsconfig.node.json` 此前是孤儿：`tsc -b --dry` 只列出 `tsconfig.json`，`vite.config.ts` 从不参与类型检查。现在通过 `references` 接入，用 `emitDeclarationOnly` + `outDir: node_modules/.tmp` 避免把 `vite.config.js` / `.d.ts` 写进源码树。
+- 契约里审计分页两处矛盾（§5 写 1–100、§10 写 1–200）。统一为 1–200（与 Rust 的 `MAX_LIMIT` 一致），mock 的上限从 100 改为 200。
+- 设置页 API Key 输入 `maxLength` 从 8192 改为 4096，与后端 `MAX_SECRET_CHARS` 对齐（原来允许粘贴必然被拒的长度）。
+
+**7. `terminal_write` 边界写进契约**
+
+§6.3 增加一段明确说明：`terminal_write` 是「人在打字」通道，**不产生提议、不弹确认、不写 proposal / approval / execution 审计**，因此「webview 不可信」这条假设在终端通道上不成立。这是所有 SSH 客户端的共同前提，本项目选择保留；要更强保证需要独立变更（人因门槛或 `terminalInput` 审计），不在此次范围内悄悄补。
+
+验证：`cargo test --lib` **269 项全过**（新增 2 项端点绑定测试）、`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`pnpm typecheck`、`pnpm test`（26 文件 / **192 项**，新增 capability 与 real 守卫断言）、`pnpm tauri build --debug --no-bundle` 成功（确认 capability 标识符被接受）、`export_bindings` 无 diff。
+
+真实桌面复核（`target/debug/signet.exe`，WebView2 CDP）：在真实窗口里调用 `plugin:event|listen` / `unlisten` 均成功，`plugin:event|emit` 被拒（`event.emit not allowed. Permissions associated with this command: core:event:allow-emit, core:event:default`）；新建 127.0.0.1 测试主机 → 未知主机挑战 → `trustAndSave` → `connected`，窗口收到 `session-status {state:"connected"}`；`session_close` 后再收到 `{state:"closed", reason:"user"}`。事件监听与投递在收窄后的 capability 下仍然正常。
+
+剩余风险（本轮未处理，见 `AGENTS.md` §2 与 `SECURITY.md`）：mock 与 real 在若干处仍不对称（主机字段校验严宽相反、范围授权复用、`credentialStoreUnavailable` 无 mock 故障开关、mock 写 `execution/executed` 审计）；`useTransfer` 的通道在抽屉卸载时仍不主动 dispose；审计分页 `limit` 的统一不改变 `AuditQuery` 形状，但契约两处文本仍需随实现保持一致。
+
+### 14.31 多供应商与模型清单（2026-12-07，v2.0）
+
+设置页从「一组 provider / baseUrl / model」改为「多个供应商 + 每供应商模型清单 + 一个默认选择」。这是一次破坏性契约变更：移除 `settings_set_api_key` / `settings_clear_api_key`，新增 6 个供应商命令，`AppSettings.llm` 改为 `LlmSettings`；没有新增事件或错误码，错误码仍为 45 个。
+
+**为什么改**：单一设置只能指向一个端点，也无法回答「这个供应商有哪些模型可以选」。模型名靠手填时，拼错要等到发送才失败；「本次对话换模型」又没有可靠的候选来源。v2.0 把三个问题分开：供应商记录负责端点与密钥，模型清单负责「哪些可以运行」，默认选择负责「新对话用哪一对」。
+
+**后端**
+
+- 存储：schema v4 新增 `llm_providers`（`provider_id`、`label`、`label_folded` 唯一、`kind`、`base_url`、`api_key_endpoint`、`key_account`、时间戳）与 `llm_provider_models`（`provider_id` 外键级联、`model`，主键 `(provider_id, model)`）。v3 数据库一次性迁移为一个供应商 + 单模型清单；旧行随后删除，避免再次读取时复活旧配置。schema 升级与数据搬移在同一事务内：失败时版本号仍是 3、旧行保留，下次启动可重试，不会出现「版本已是 4 但数据没搬」。
+- 迁移：旧的 `llm-api-key-v1` 账户由迁移出的供应商继续使用，不读取、不复制密钥；新供应商使用 `llm-api-key-v2-{providerId}`。产品改名迁移只复制账户，不知道新账户名，因此旧密钥仍通过旧账户被引用。v4 库只有在某个供应商仍引用该账户时才复制它；删除该供应商后下次启动不会把密钥重新复制回来（否则会留下无法清除的孤立密钥）。
+- 校验：名称 1–64 字符且不区分大小写唯一；`baseUrl` 2048 字符、必须 http/https、非本机必须 HTTPS、拒绝内嵌凭据与密钥类查询参数；模型名 1–128 字符；模型清单最多 500 项；供应商最多 20 个；API Key 1–4096 字符。
+- 密钥安全：每个供应商独立钥匙串账户；`apiKeyConfigured` = 钥匙串有值 **且** 保存时的 `baseUrl` 与当前一致。修改 `kind` 或 `baseUrl` 清除绑定；`settings_set_provider_api_key` 在绑定写入失败时删除刚写入的密钥；删除供应商必须同时删除钥匙串条目，钥匙串不可用时删除失败（避免留下无法再清除的密钥）。删除默认供应商会清空默认选择。
+- 运行解析：`ai_send_message.providerId + model` 成对；只给 provider 返回 `invalidArgument`，只给 model 使用默认供应商；模型必须在该供应商的已保存清单中。`settings_test_llm` 的候选模型同样必须在清单中，未给候选时依次使用默认模型、唯一模型，否则 `providerNotConfigured`。`settings_list_models` 只解析端点，不要求已有模型，结果不自动导入。
+
+**前端**
+
+- 设置页：供应商列表（默认徽标、模型数、密钥状态）、模板（Ollama / OpenAI / DeepSeek / OpenRouter / 自定义，仅填表不联网）、新增/编辑/删除、密钥一次性提交与清除、模型清单手动增删、从提供方查询并逐个或全部导入、逐模型自检、默认供应商 + 模型选择。切换供应商或新建时会丢弃草稿前先确认；API Key 输入保持非受控 + ref，提交后清空。
+- 工作区：模型选择器只列出「已保存的供应商 × 已保存模型」组合，按供应商分组；选择只作用于本会话（`providerId` + `model`），「设为默认」才写回设置；流式运行中禁用；缺 API Key 的 OpenAI 兼容供应商在分组标题上标注。没有自由文本输入，也没有在对话面板里刷新模型列表——模型管理统一在设置页。
+- mock：内存镜像 v2.0 规则（唯一名称、上限、严格模型成员、端点绑定、发现结果需导入），种子为一个 Ollama 供应商；`settingsGet` / 六个供应商命令 / 默认选择命令 / 自检 / 发现均与 real 同形。
+
+验证：`cargo test --lib` **291 项全过**（新增供应商存储、迁移、解析、绑定与清单边界用例，含「删除迁移供应商后不再复制旧密钥」）；`pnpm typecheck`；`pnpm test` 26 文件 / **196 项**（设置页供应商增删改查、模板填表、清单增删与默认模型保护、导入、逐模型自检、工作区按供应商分组与会话级选择、契约清单 43 命令）。
+
+未完成/风险：设置页尚未在真实桌面做人工全流程验收（真实钥匙串 + 真实 OpenAI 兼容端点）；`settings_get` 会为每个供应商读一次钥匙串，钥匙串异常会让整个设置页返回 `credentialStoreUnavailable`，而不是逐项降级；模型清单是整体替换，两个窗口同时编辑会以最后一次提交为准（桌面端单窗口，未做乐观锁）；旧库迁移后若原配置没有模型名，会得到一个模型清单为空的供应商，用户需要先添加模型才能发送；模板只是填写起点，不验证端点是否真的兼容 OpenAI 协议；没有按供应商设置代理、超时或额外请求头。

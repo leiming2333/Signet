@@ -27,7 +27,7 @@ We acknowledge receipt **within 7 days** and tell you the handling plan after as
 
 | Version | Receives security fixes |
 |---|---|
-| 0.2.x | Yes |
+| 0.3.x | Yes |
 | 0.1.x (SSHAI, old identifier) | No, migrate to Signet first |
 
 ## What we care about most

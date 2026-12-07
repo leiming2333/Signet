@@ -54,7 +54,7 @@ AI 只能生成**提议**（`CommandProposal`）。从提议到执行必须依�
 - 私钥内容**永不**进入 webview，前端只传路径与一次性口令
 - 密码 / 口令 / API Key 只作为一次性 `CredentialInput` 进入 Rust，输入框用非受控组件或 ref，提交后立即清空 DOM 值
 - 凭据默认只在内存（`Zeroizing`）；用户显式勾选后才写系统钥匙串
-- API Key 只写钥匙串、只回读 `apiKeyConfigured` 布尔值
+- API Key 只写钥匙串、只回读 `apiKeyConfigured` 布尔值；每个模型供应商使用独立钥匙串账户，且密钥与保存时的 `baseUrl` 绑定，修改地址或协议即失效，避免把旧密钥发往新主机
 - 审计主密钥只在系统钥匙串，不写 SQLite
 - 新的本地文件路径不从前端传递：上传用 `LocalFiles` + `localToken`，下载用 `LocalSaveTargets` + `saveToken`，均为 10 分钟、单次消费
 
@@ -77,7 +77,9 @@ AI 只能生成**提议**（`CommandProposal`）。从提议到执行必须依�
 - `audit.head` 锚点文件
 - 前端只看脱敏文本，检测到断链只显示警告，**不提供修复按钮**
 
-以下常量是磁盘格式的一部分，**改名不得触碰**，否则存量审计链立即失效：HKDF `info`、哈希链域分隔符、锚点 HMAC 域分隔符、`POLICY_VERSION`。
+锚点本身不可被写入路径回退：`append` 在写任何记录之前比对锚点，**锚点 seq 高于库内最大 seq（尾部被删）**或**账本非空却没有锚点文件**时返回 `AuditError::Truncated` 并停止写入。若不这样，下一次正常追加会把锚点改写成更小的 seq，`verify` 会重新给出 `valid: true`，截断证据永久消失。`reconcile_head` 只为「库内比锚点新」这一真实崩溃窗口补写锚点（`write_head` 用原子 rename 替换，崩溃只会留下旧锚点），不会为缺失的锚点重建。
+
+以下常量是磁盘格式的一部分，**改名不得触碰**，否则存量审计链立即失效：HKDF `info`、哈希链域分隔符、锚点 HMAC 域分隔符，以及 `POLICY_VERSION` 的 `sshai` 前缀。`POLICY_VERSION` 的版本号本身随规则表 bump（当前 `sshai-policy-p2b-2`）——它的用途正是标记「这条历史决策按哪套规则表得出」，冻结版本号会让新规则下的判断与旧判断无法区分。
 
 ### 7. Webview 加固
 

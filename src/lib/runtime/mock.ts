@@ -41,6 +41,7 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
   const settings = createSettings(faults.get);
   const hosts = createHosts({
     seed: options.seed ?? true,
+    faults: faults.get,
     connectionForHost: (hostId) => sessions?.connectionForHost(hostId) ?? { state: "idle", sessionId: null, errorCode: null, errorMessage: null },
     inUse: (hostId) => sessions?.inUse(hostId) ?? false,
     onChanged: (hostId) => sessions?.invalidateChallenges(hostId),

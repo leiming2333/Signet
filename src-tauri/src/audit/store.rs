@@ -67,6 +67,10 @@ pub enum AuditError {
     InvalidQuery(&'static str),
     /// Stored rows are internally inconsistent (corrupt enum, bad JSON).
     Corrupt(&'static str),
+    /// The anchor remembers rows this database no longer has, i.e. the tail of
+    /// the ledger was deleted. Appending would overwrite that evidence with a
+    /// lower `seq`, so the write is refused and the chain stays visibly broken.
+    Truncated,
 }
 
 impl std::fmt::Display for AuditError {
@@ -76,6 +80,7 @@ impl std::fmt::Display for AuditError {
             Self::Json(_) | Self::Corrupt(_) => formatter.write_str("audit record corrupt"),
             Self::Cipher => formatter.write_str("audit cipher unavailable"),
             Self::InvalidQuery(_) => formatter.write_str("invalid audit query"),
+            Self::Truncated => formatter.write_str("audit ledger truncated"),
         }
     }
 }
@@ -347,6 +352,29 @@ pub fn append(
     capabilities.sort();
     let capabilities = serde_json::to_string(&capabilities)?;
 
+    // Tail deletion check, before anything is written.
+    //
+    // Two shapes count as tampering, and both must refuse the write:
+    //
+    // - **anchor ahead of the database**: rows were deleted from the tail.
+    //   Appending would compute `seq = max + 1` — below the anchor — and then
+    //   overwrite the anchor with it, rewinding the evidence so `verify`
+    //   reports `valid: true` again.
+    // - **non-empty ledger with no anchor**: the anchor file was deleted. A
+    //   crash between commit and anchor replacement leaves the *previous*
+    //   anchor in place (it is replaced by an atomic rename), so a missing
+    //   anchor over stored rows is always deliberate.
+    //
+    // A *stale* anchor (lower `seq` than the database) is the real crash window
+    // and stays writable; `reconcile_head` advances it on the next start.
+    let anchor = read_head(&head_path(directory))?;
+    let recorded = last_seq(connection)?;
+    match &anchor {
+        Some(anchor) if anchor.seq > recorded => return Err(AuditError::Truncated),
+        None if recorded > 0 => return Err(AuditError::Truncated),
+        _ => {}
+    }
+
     let transaction = connection.transaction()?;
     let previous: Option<(u32, String)> = transaction
         .query_row(
@@ -540,11 +568,27 @@ fn read_head(path: &Path) -> Result<Option<HeadAnchor>, AuditError> {
     }
 }
 
+/// Last `seq` in the ledger, or `0` when it is empty.
+fn last_seq(connection: &Connection) -> Result<u32, AuditError> {
+    let recorded: Option<i64> = connection
+        .query_row("SELECT MAX(seq) FROM audit_entries", [], |row| row.get(0))
+        .optional()?
+        .flatten();
+    Ok(recorded
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0))
+}
+
 /// Recreates or advances the anchor after a crash (§10.4).
 ///
 /// Direction matters: database ahead of the anchor is a legal crash window and
 /// is repaired; anchor ahead of the database is truncation and is left alone so
 /// `verify` reports it.
+///
+/// A **missing** anchor over a non-empty ledger is also left alone: `write_head`
+/// commits an atomic rename, so a crash leaves the previous anchor behind
+/// rather than none. Recreating it here would launder "delete the anchor, delete
+/// the tail, restart" into a chain that verifies.
 pub fn reconcile_head(
     connection: &Connection,
     keys: &AuditKeys,
@@ -570,7 +614,11 @@ pub fn reconcile_head(
 
     let current = read_head(&path)?;
     match current {
+        // Already at or ahead of the database: nothing to repair. "Ahead" is
+        // truncation and is deliberately left for `verify` to report.
         Some(anchor) if anchor.seq >= seq => Ok(()),
+        // Non-empty ledger with no anchor: evidence was removed on purpose.
+        None => Ok(()),
         _ => write_head(&path, keys, seq, &hash),
     }
 }
@@ -1184,8 +1232,11 @@ mod tests {
         reconcile_head(&connection, &keys, &directory).expect("reconcile");
         append(&mut connection, &keys, &directory, connection_entry("s1")).expect("append");
 
-        // Simulate a crash between commit and anchor replacement.
-        std::fs::remove_file(head_path(&directory)).expect("remove head");
+        // A real crash window leaves the *previous* anchor behind, because
+        // `write_head` replaces the file by an atomic rename and never deletes
+        // it. Rewind the anchor to seq 0 to model "commit landed, anchor did
+        // not".
+        write_head(&head_path(&directory), &keys, 0, GENESIS_HASH).expect("rewind head");
         reconcile_head(&connection, &keys, &directory).expect("reconcile");
 
         assert!(
@@ -1193,6 +1244,83 @@ mod tests {
                 .expect("verify")
                 .valid
         );
+    }
+
+    /// Deleting the tail row must not be launderable by simply appending again.
+    /// Before this was covered, the next append rewound `audit.head` to a lower
+    /// `seq` and `verify` went straight back to `valid: true`.
+    #[test]
+    fn appending_after_a_tail_delete_is_refused_and_stays_detectable() {
+        let mut connection = open_in_memory().expect("db");
+        let directory = temp_dir("truncation");
+        let keys = keys();
+        reconcile_head(&connection, &keys, &directory).expect("reconcile");
+        for session in ["s1", "s2", "s3"] {
+            append(
+                &mut connection,
+                &keys,
+                &directory,
+                connection_entry(session),
+            )
+            .expect("append");
+        }
+        assert!(
+            verify(&connection, Some(&keys), &directory)
+                .expect("verify")
+                .valid
+        );
+
+        // An attacker removes the last row (the trigger is the only thing in the
+        // way, and an attacker with file access can drop it).
+        connection
+            .execute_batch(
+                "DROP TRIGGER audit_entries_no_delete; \
+                 DELETE FROM audit_entries WHERE seq = 3;",
+            )
+            .expect("tamper");
+        let broken = verify(&connection, Some(&keys), &directory).expect("verify");
+        assert!(!broken.valid, "the truncation must be visible");
+        assert_eq!(broken.first_broken_seq, Some(3));
+
+        // The next append must refuse, so the anchor keeps pointing at seq 3.
+        let refused = append(&mut connection, &keys, &directory, connection_entry("s3"));
+        assert!(
+            matches!(refused, Err(AuditError::Truncated)),
+            "append after truncation must fail closed, got {refused:?}"
+        );
+
+        // Still detectable afterwards: nothing rewound the evidence.
+        let after = verify(&connection, Some(&keys), &directory).expect("verify");
+        assert!(!after.valid);
+        assert_eq!(after.first_broken_seq, Some(3));
+        assert_eq!(after.checked_entries, 2);
+    }
+
+    /// Deleting the anchor file is not a crash window either: `write_head` is an
+    /// atomic rename, so a crash leaves the previous anchor, never none.
+    #[test]
+    fn a_missing_anchor_over_stored_rows_is_tampering() {
+        let mut connection = open_in_memory().expect("db");
+        let directory = temp_dir("missing-anchor");
+        let keys = keys();
+        reconcile_head(&connection, &keys, &directory).expect("reconcile");
+        append(&mut connection, &keys, &directory, connection_entry("s1")).expect("append");
+
+        std::fs::remove_file(head_path(&directory)).expect("remove head");
+        // Reconciliation must not recreate it over a populated ledger.
+        reconcile_head(&connection, &keys, &directory).expect("reconcile");
+        assert!(
+            !head_path(&directory).exists(),
+            "the anchor must stay missing so the tampering remains visible"
+        );
+
+        let verification = verify(&connection, Some(&keys), &directory).expect("verify");
+        assert!(!verification.valid);
+
+        assert!(matches!(
+            append(&mut connection, &keys, &directory, connection_entry("s2")),
+            Err(AuditError::Truncated)
+        ));
     }
 
     #[test]

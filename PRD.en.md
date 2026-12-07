@@ -162,7 +162,7 @@ Medium and low risk commands may request "do not ask again for the same category
 | AI-06 | Model errors are recoverable | Not configured, authentication failure, rate limiting, unreachable and context too large each have their own message |
 | AI-07 | Context boundaries are explicit | The frontend sends only user text; terminal content and tool results are redacted and assembled by the backend |
 | AI-08 | AI text is rendered safely | Plain text or safe Markdown; `dangerouslySetInnerHTML` is not used; links are not opened and images are not loaded automatically |
-| AI-09 | Model settings | Supports OpenAI-compatible APIs and Ollama; the API Key is written only to the keychain and the UI only shows whether it is configured |
+| AI-09 | Model settings | Supports multiple OpenAI-compatible and Ollama providers, each with its own model list; the API Key is written only to the keychain and the UI only shows whether it is configured |
 
 ### 6.4 Approval
 
@@ -194,10 +194,11 @@ Medium and low risk commands may request "do not ask again for the same category
 
 | ID | Requirement | Acceptance |
 |---|---|---|
-| SET-01 | Configure model provider, base URL and model name | URL and provider are validated before saving; non-local addresses must use HTTPS |
-| SET-02 | Set the API Key | One-time input, cleared after submission; only `apiKeyConfigured` is shown |
-| SET-03 | Ollama local models | Default address `http://127.0.0.1:11434`; API Key is not required |
+| SET-01 | Manage multiple model providers (up to 20), each with a name, protocol, base URL and model list | Labels are case-insensitively unique; URL and protocol are validated before saving; non-local addresses must use HTTPS; a new provider never takes over the default automatically |
+| SET-02 | Set an API Key per provider | One-time input, cleared after submission; only `apiKeyConfigured` is shown; the key is bound to the base URL it was saved with, so changing the address or protocol requires submitting it again |
+| SET-03 | Ollama local models | Default address `http://127.0.0.1:11434`; API Key is not required; templates only fill the form and never contact the network |
 | SET-04 | Show audit key status | When unavailable, both the settings page and the audit page show a warning |
+| SET-05 | Model lists and default model | Lists can be edited by hand or imported from the provider; only saved models can be sent or self-tested; the default model must belong to the default provider, and deleting the default provider clears the default; removing the current default model is rejected |
 | MOCK-01 | Mock covers the complete flow | Creating a host, connecting, AI proposals, approval and audit are all operable |
 | MOCK-02 | Failure scenarios can be toggled | Disconnect, unknown host, critical proposal, rate limiting and audit chain breakage can be triggered manually |
 | MOCK-03 | Mock stores no secrets and writes no storage | Credential status resets after refresh; no secrets are visible in devtools |
@@ -303,7 +304,7 @@ AI execution has approval; human terminal input does not. This is a design premi
 
 ### SEC-15 Model Data Boundaries
 
-No telemetry is sent by default. When using a remote model, the user should know that the redacted context leaves the local machine; the settings page must state this. Ollama is supported as a local alternative. The API Key is stored only in the keychain, never in plaintext in a config file.
+No telemetry is sent by default. When using a remote model, the user should know that the redacted context leaves the local machine; the settings page must state this. Ollama is supported as a local alternative. The API Key is stored only in the keychain, never in plaintext in a config file; each provider uses its own keychain account bound to the base URL it was saved with, so an old key is never sent to a new address.
 
 ## 8. Page State Matrix
 

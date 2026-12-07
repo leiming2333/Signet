@@ -174,7 +174,7 @@ impl AppState {
 fn specta_builder() -> Builder<tauri::Wry> {
     debug_assert_eq!(
         commands::ALL_COMMANDS.len(),
-        39,
+        43,
         "IPC surface drifted from contract.md §6.1"
     );
 
@@ -214,9 +214,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::audit_get,
             commands::audit_verify,
             commands::settings_get,
+            commands::settings_create_provider,
+            commands::settings_update_provider,
+            commands::settings_delete_provider,
+            commands::settings_set_provider_api_key,
+            commands::settings_clear_provider_api_key,
+            commands::settings_update_provider_models,
             commands::settings_update_llm,
-            commands::settings_set_api_key,
-            commands::settings_clear_api_key,
             commands::settings_test_llm,
             commands::settings_list_models,
         ])
@@ -255,16 +259,35 @@ pub fn export_bindings() -> Result<(), String> {
 /// failure before the Tauri runtime exists still has somewhere to go.
 fn startup_log_path(identifier: &str) -> Option<std::path::PathBuf> {
     #[cfg(target_os = "windows")]
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from);
+    // `LOCALAPPDATA` is set for a normal interactive session, but not in every
+    // launcher, service or stripped-down test environment. Logging must not go
+    // silently nowhere in exactly the case it exists to capture, so fall back to
+    // the documented default under the profile directory.
+    let base = std::env::var_os("LOCALAPPDATA")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .filter(|value| !value.is_empty())
+                .map(|profile| {
+                    std::path::PathBuf::from(profile)
+                        .join("AppData")
+                        .join("Local")
+                })
+        });
     #[cfg(target_os = "macos")]
     let base = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .map(|home| home.join("Library").join("Application Support"));
     #[cfg(all(unix, not(target_os = "macos")))]
     let base = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
         .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share"))
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join(".local/share"))
         });
     #[cfg(not(any(target_os = "windows", target_os = "macos", unix)))]
     let base: Option<std::path::PathBuf> = None;

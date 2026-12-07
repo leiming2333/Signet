@@ -26,6 +26,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::audit::keys::{KEYRING_ACCOUNT, KEYRING_SERVICE, LEGACY_KEYRING_SERVICE};
+use crate::credentials::LEGACY_LLM_KEYRING_ACCOUNT;
 
 /// Keychain account prefixes that may exist under the legacy service name.
 ///
@@ -35,7 +36,7 @@ use crate::audit::keys::{KEYRING_ACCOUNT, KEYRING_SERVICE, LEGACY_KEYRING_SERVIC
 /// without any error.
 const LEGACY_ACCOUNTS: &[&str] = &[
     KEYRING_ACCOUNT,
-    "llm-api-key-v1",
+    LEGACY_LLM_KEYRING_ACCOUNT,
     // Host credential accounts are enumerated separately from the database, so
     // only the hosts that actually exist are touched.
 ];
@@ -237,7 +238,7 @@ pub fn migrate_keychain(accounts: &[String]) -> MigrationReport {
 
     for account in accounts {
         if account != KEYRING_ACCOUNT
-            && account != "llm-api-key-v1"
+            && account != LEGACY_LLM_KEYRING_ACCOUNT
             && !account.starts_with("host-credential-v1-")
         {
             // Defensive: never touch a keychain entry this app does not own.
@@ -323,6 +324,43 @@ pub fn host_ids_in(database_path: &Path) -> Vec<String> {
     rows.filter_map(Result::ok).collect()
 }
 
+/// Whether the destination database still needs the pre-v2 single LLM account.
+///
+/// A v4 database keeps the legacy account only while some provider row still
+/// references it. Without this check, deleting that provider would be undone on
+/// the next startup: the copy-only migration would see the entry missing under
+/// the new service and copy it back from the untouched legacy service, leaving an
+/// orphan secret that no provider — and therefore no UI action — can clear.
+///
+/// Fails safe towards copying: an unreadable or pre-v4 database is treated as
+/// still needing the account, which is the pre-existing behaviour.
+fn legacy_llm_account_in_use(database_path: &Path) -> bool {
+    use rusqlite::Connection;
+
+    let Ok(connection) = Connection::open_with_flags(
+        database_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return true;
+    };
+    let Ok(version) = connection.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+    else {
+        return true;
+    };
+    if version < 4 {
+        return true;
+    }
+    let Ok(mut statement) =
+        connection.prepare("SELECT COUNT(*) FROM llm_providers WHERE key_account = ?1")
+    else {
+        return true;
+    };
+    statement
+        .query_row([LEGACY_LLM_KEYRING_ACCOUNT], |row| row.get::<_, i64>(0))
+        .map(|count| count > 0)
+        .unwrap_or(true)
+}
+
 /// Runs the whole migration for a named identifier pair.
 ///
 /// `legacy_identifier` is the pre-rename bundle id. Returns the report so the
@@ -353,7 +391,10 @@ pub fn migrate_from(
     // migration and an already-migrated install behave the same.
     let database = destination.join(DATABASE_FILE);
     let host_ids = host_ids_in(&database);
-    let accounts = legacy_keychain_accounts(&host_ids);
+    let mut accounts = legacy_keychain_accounts(&host_ids);
+    if !legacy_llm_account_in_use(&database) {
+        accounts.retain(|account| account != LEGACY_LLM_KEYRING_ACCOUNT);
+    }
     let keychain = migrate_keychain(&accounts);
 
     Ok(MigrationReport {
@@ -489,6 +530,48 @@ mod tests {
     fn a_missing_database_yields_no_host_ids() {
         let directory = TempDir::new("nohostids");
         assert!(host_ids_in(&directory.0.join("absent.db")).is_empty());
+    }
+
+    #[test]
+    fn the_legacy_llm_account_is_only_copied_while_a_provider_references_it() {
+        let directory = TempDir::new("legacy-llm-account");
+        let path = directory.0.join(DATABASE_FILE);
+        let connection = crate::storage::open_database(&path).expect("open database");
+
+        // A fresh v4 database has no provider: copying the old key would create
+        // an orphan secret after the migrated provider was deleted.
+        assert!(!legacy_llm_account_in_use(&path));
+
+        let provider_id = uuid::Uuid::new_v4().to_string();
+        crate::storage::providers::create_migrated(
+            &connection,
+            &provider_id,
+            &crate::types::settings::LlmProviderInput {
+                label: "Ollama".to_string(),
+                kind: crate::types::settings::LlmProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".to_string(),
+            },
+            LEGACY_LLM_KEYRING_ACCOUNT,
+            "",
+        )
+        .expect("provider");
+        assert!(legacy_llm_account_in_use(&path));
+
+        crate::storage::providers::delete(&connection, &provider_id).expect("delete");
+        assert!(!legacy_llm_account_in_use(&path));
+    }
+
+    #[test]
+    fn a_pre_v4_database_still_needs_the_legacy_llm_account() {
+        let directory = TempDir::new("v3-llm-account");
+        let path = directory.0.join(DATABASE_FILE);
+        let connection = rusqlite::Connection::open(&path).expect("open database");
+        connection
+            .execute_batch("PRAGMA user_version = 3;")
+            .expect("v3 version");
+        drop(connection);
+
+        assert!(legacy_llm_account_in_use(&path));
     }
 
     /// End-to-end: a legacy install with a real schema, host rows, an audit chain

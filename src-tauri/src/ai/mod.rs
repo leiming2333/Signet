@@ -1823,7 +1823,7 @@ mod tests {
             cancel: started.cancel,
             context: started.context,
             request: provider::LlmRequest {
-                provider: crate::types::settings::LlmProvider::Ollama,
+                provider: crate::types::settings::LlmProviderKind::Ollama,
                 base_url: base_url.to_string(),
                 model: "demo".to_string(),
                 api_key: None,

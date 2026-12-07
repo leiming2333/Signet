@@ -86,7 +86,7 @@ export const commands = {
 	terminalAck: (sessionId: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_ack", { sessionId, bytes }, options),
 	terminalDetach: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("terminal_detach", { sessionId }, options),
 	aiConversationGet: (sessionId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConversationView>("ai_conversation_get", { sessionId }, options),
-	aiSendMessage: (sessionId: string, text: string, onEvent: Channel<AiEvent>, model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AiRunHandle>("ai_send_message", { sessionId, text, onEvent, model }, options),
+	aiSendMessage: (sessionId: string, text: string, onEvent: Channel<AiEvent>, providerId: string | null, model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<AiRunHandle>("ai_send_message", { sessionId, text, onEvent, providerId, model }, options),
 	aiCancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("ai_cancel_run", { runId }, options),
 	/**
 	 *  Applies a human decision to a stored proposal.
@@ -100,28 +100,34 @@ export const commands = {
 	auditGet: (entryId: string, options?: InvokeOptions) => __TAURI_INVOKE<AuditEntry>("audit_get", { entryId }, options),
 	auditVerify: (options?: InvokeOptions) => __TAURI_INVOKE<AuditVerification>("audit_verify", undefined, options),
 	settingsGet: (options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_get", undefined, options),
-	settingsUpdateLlm: (input: LlmSettingsInput, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_llm", { input }, options),
-	settingsSetApiKey: (apiKey: string, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_set_api_key", { apiKey }, options),
-	settingsClearApiKey: (options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_clear_api_key", undefined, options),
+	settingsCreateProvider: (input: LlmProviderInput, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_create_provider", { input }, options),
+	settingsUpdateProvider: (providerId: string, input: LlmProviderInput, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_provider", { providerId, input }, options),
+	settingsDeleteProvider: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_delete_provider", { providerId }, options),
+	settingsSetProviderApiKey: (providerId: string, apiKey: string, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_set_provider_api_key", { providerId, apiKey }, options),
+	settingsClearProviderApiKey: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_clear_provider_api_key", { providerId }, options),
+	settingsUpdateProviderModels: (providerId: string, models: string[], options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_provider_models", { providerId, models }, options),
+	settingsUpdateLlm: (input: LlmDefaultInput, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_llm", { input }, options),
 	/**
-	 *  Model connectivity self-test (`contract.md` §6.6).
+	 *  Model connectivity self-test (`contract.md` §6.6, v2.0).
 	 * 
-	 *  Uses the **saved** configuration so a test can never run against form values
-	 *  the user has not committed. The optional `model` (v1.5) overrides only the
-	 *  model name for this one probe — useful to check a candidate before saving —
-	 *  and is never persisted. One minimal request goes through the same provider
-	 *  client as a real run; nothing is persisted, no conversation or audit row is
-	 *  created, and the preview is redacted and capped in `ai::provider::probe`.
+	 *  Uses the **saved** provider so a test can never run against form values the
+	 *  user has not committed. The optional `model` must already be in that
+	 *  provider's list; without it the saved default (or a single saved model) is
+	 *  used. One minimal request goes through the same provider client as a real
+	 *  run; nothing is persisted, no conversation or audit row is created, and the
+	 *  preview is redacted and capped in `ai::provider::probe`.
 	 */
-	settingsTestLlm: (model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LlmTestResult>("settings_test_llm", { model }, options),
+	settingsTestLlm: (providerId: string, model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LlmTestResult>("settings_test_llm", { providerId, model }, options),
 	/**
-	 *  Lists the models the saved provider advertises (`contract.md` §6.6, v1.5).
+	 *  Lists the models one provider advertises (`contract.md` §6.6, v2.0).
 	 * 
 	 *  Read-only discovery: no conversation, no tools, no settings write, no audit
-	 *  row. A failure is reported as `source: "unavailable"` with an empty list so
-	 *  the UI falls back to free-text entry; it must never claim "no models exist".
+	 *  row. The result is **not** imported automatically: the settings page shows it
+	 *  and the user saves the models they want. A failure is reported as
+	 *  `source: "unavailable"` with an empty list; it must never claim "no models
+	 *  exist".
 	 */
-	settingsListModels: (options?: InvokeOptions) => __TAURI_INVOKE<LlmModelCatalog>("settings_list_models", undefined, options),
+	settingsListModels: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<LlmModelCatalog>("settings_list_models", { providerId }, options),
 };
 
 /** Events */
@@ -447,6 +453,12 @@ export type HostSummary = {
 	updatedAt: string,
 };
 
+/**  Editable default selection. Never contains an API key. */
+export type LlmDefaultInput = {
+	defaultProviderId: string,
+	defaultModel: string,
+};
+
 /**
  *  One provider's advertised models (`contract.md` §5.5, v1.5).
  * 
@@ -463,28 +475,57 @@ export type LlmModelSource =
 /**  The provider answered with its model identifiers. */
 "provider" | 
 /**
- *  The query failed; the caller must fall back to free-text entry instead of
+ *  The query failed; the caller must fall back to manual entry instead of
  *  concluding that no models exist.
  */
 "unavailable";
 
-export type LlmProvider = "openaiCompatible" | "ollama";
-
-export type LlmSettings = {
-	provider: LlmProvider,
+/**
+ *  One saved provider, never carrying key material.
+ * 
+ *  `models` is the user-managed list for this provider. It is sorted and bounded
+ *  by the backend; discovery results are only imported through an explicit
+ *  settings command.
+ */
+export type LlmProvider = {
+	providerId: string,
+	label: string,
+	kind: LlmProviderKind,
 	baseUrl: string,
-	model: string,
 	apiKeyConfigured: boolean,
+	models: string[],
+	createdAt: string,
+	updatedAt: string,
 };
 
 /**
- *  Editable LLM fields. Never contains the API key, and extra fields are
+ *  Editable provider fields. Never contains the API key, and extra fields are
  *  rejected so a caller cannot turn this into a key-writing command.
  */
-export type LlmSettingsInput = {
-	provider: LlmProvider,
+export type LlmProviderInput = {
+	label: string,
+	kind: LlmProviderKind,
 	baseUrl: string,
-	model: string,
+};
+
+/**
+ *  Wire protocol a provider speaks (`contract.md` §5.5, v2.0).
+ * 
+ *  This used to be called `LlmProvider`, but a provider is now the saved
+ *  supplier record below; the protocol is only one of its fields.
+ */
+export type LlmProviderKind = "openaiCompatible" | "ollama";
+
+/**
+ *  The single saved default selection (`contract.md` §5.5, v2.0).
+ * 
+ *  Both fields must belong to the same provider. A default can be absent only
+ *  when no provider is configured; deleting the default provider clears it.
+ */
+export type LlmSettings = {
+	providers: LlmProvider[],
+	defaultProviderId: string | null,
+	defaultModel: string,
 };
 
 /**

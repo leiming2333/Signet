@@ -24,7 +24,8 @@ describe("runtime secret and output boundaries", () => {
     expect(await runtime.client.commands.hostsCredentialsStatus(host.hostId)).toEqual({ configured: true, persisted: true });
     await runtime.client.commands.hostsCredentialsSet(host.hostId, { type: "password", password: secret }, false);
     expect(await runtime.client.commands.hostsCredentialsStatus(host.hostId)).toEqual({ configured: true, persisted: false });
-    await runtime.client.commands.settingsSetApiKey(secret);
+    const provider = (await runtime.client.commands.settingsGet()).llm.providers[0];
+    await runtime.client.commands.settingsSetProviderApiKey(provider.providerId, secret);
     const data = JSON.stringify([await runtime.client.commands.hostsList(), await runtime.client.commands.hostsGet(host.hostId), await runtime.client.commands.settingsGet(), await runtime.client.commands.auditList({})]);
     expect(data).not.toContain(secret);
     expect(storage).not.toHaveBeenCalled();
@@ -33,8 +34,12 @@ describe("runtime secret and output boundaries", () => {
     for (const log of logs) expect(log).not.toHaveBeenCalled();
     await runtime.client.commands.hostsCredentialsClear(host.hostId);
     expect((await runtime.client.commands.hostsCredentialsStatus(host.hostId)).configured).toBe(false);
-    await runtime.client.commands.settingsClearApiKey();
-    expect((await runtime.client.commands.settingsGet()).llm.apiKeyConfigured).toBe(false);
+    await runtime.client.commands.settingsClearProviderApiKey(provider.providerId);
+    expect(
+      (await runtime.client.commands.settingsGet()).llm.providers.find(
+        (candidate) => candidate.providerId === provider.providerId,
+      )?.apiKeyConfigured,
+    ).toBe(false);
     vi.unstubAllGlobals();
   });
 
@@ -53,8 +58,11 @@ describe("runtime secret and output boundaries", () => {
 
   it("rejects remote HTTP and URL credentials without fetching a provider", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const provider = (await runtime.client.commands.settingsGet()).llm.providers[0];
     for (const baseUrl of ["http://remote.example/v1", "https://user:secret@remote.example/v1", "https://remote.example/v1?api_key=secret"]) {
-      await expect(runtime.client.commands.settingsUpdateLlm({ provider: "openaiCompatible", baseUrl, model: "demo" })).rejects.toMatchObject({ code: "invalidProvider" });
+      await expect(runtime.client.commands.settingsUpdateProvider(provider.providerId, {
+        label: provider.label, kind: provider.kind, baseUrl,
+      })).rejects.toMatchObject({ code: "invalidArgument", details: { field: "baseUrl" } });
     }
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -78,7 +86,13 @@ describe("runtime secret and output boundaries", () => {
   it("rejects extra fields without retaining secret values in metadata or errors", async () => {
     const input = { label: "拒绝多余字段", host: "fields.example", port: 22, username: "tester", authKind: "password" as const, keyPath: null, password: "extra-secret-fixture" };
     await expect(runtime.client.commands.hostsCreate(input)).rejects.toMatchObject({ code: "invalidArgument" });
-    await expect(runtime.client.commands.settingsUpdateLlm({ provider: "ollama", baseUrl: "http://localhost:11434", model: "mock", ...{ apiKey: "extra-secret-fixture" } })).rejects.toMatchObject({ code: "invalidArgument" });
+    const provider = (await runtime.client.commands.settingsGet()).llm.providers[0];
+    await expect(runtime.client.commands.settingsUpdateProvider(provider.providerId, {
+      label: provider.label,
+      kind: "ollama",
+      baseUrl: "http://localhost:11434",
+      ...{ apiKey: "extra-secret-fixture" },
+    })).rejects.toMatchObject({ code: "invalidArgument" });
     expect(await runtime.client.commands.hostsList()).toEqual([]);
   });
 });

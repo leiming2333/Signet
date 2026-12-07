@@ -71,6 +71,26 @@ export function useConversation({ client, session, resetToken, busy, onError }: 
     historyLoadedRef.current = null;
   }, [resetToken, finishRun]);
 
+  // Unmount cleanup. Leaving the workspace (or the whole app view) used to drop
+  // the channel object without cancelling the run: the backend kept streaming
+  // into a handler whose component was gone, the run finished unobserved, and a
+  // pending proposal stayed alive until its 120 s TTL. Cancelling is
+  // collaborative, so the backend still emits the single `runFinished`.
+  useEffect(
+    () => () => {
+      const runId = runIdRef.current;
+      if (runId) {
+        // Fire and forget: the component is going away and there is nobody to
+        // report an error to. A failure leaves the run to expire on its own.
+        void client.commands.aiCancelRun(runId).catch(() => {});
+      }
+      channelRef.current?.dispose();
+      channelRef.current = null;
+      runIdRef.current = null;
+    },
+    [client],
+  );
+
   // Restore the backend conversation once per session. The view is display
   // data: pending proposals still need `approval_decide`, and old tool cards
   // never grant execution.
@@ -119,10 +139,10 @@ export function useConversation({ client, session, resetToken, busy, onError }: 
   }, [client, session, onError]);
 
   /**
-   * Starts one run. `modelOverride` pins the model for this run only; `null`
-   * defers to the saved default on the backend.
+   * Starts one run. `providerId` + `model` pin the pair for this run only; both
+   * `null` defer to the saved default on the backend.
    */
-  const send = useCallback(async (modelOverride: string | null) => {
+  const send = useCallback(async (providerId: string | null, model: string | null) => {
     if (!session || busy || streaming) return;
     const text = composer.trim();
     if (!text) return;
@@ -253,7 +273,8 @@ export function useConversation({ client, session, resetToken, busy, onError }: 
         session.sessionId,
         text,
         channel,
-        modelOverride,
+        providerId,
+        model,
       );
       runIdRef.current = handle.runId;
       await refreshAudit(session.sessionId);

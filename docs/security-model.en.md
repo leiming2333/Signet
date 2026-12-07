@@ -54,7 +54,7 @@ The execution **end** audit is best effort: a crash can leave `started` without 
 - Private key contents **never** enter the webview; the frontend passes only the path and a one-time passphrase
 - Passwords / passphrases / API keys enter Rust only as a one-time `CredentialInput`; inputs use uncontrolled components or refs, and the DOM value is cleared immediately after submission
 - Credentials live only in memory (`Zeroizing`) by default; they are written to the system keychain only when the user explicitly opts in
-- The API key is only written to the keychain and only read back as the `apiKeyConfigured` boolean
+- The API key is only written to the keychain and only read back as the `apiKeyConfigured` boolean; every model provider uses its own keychain account, and the key is bound to the `baseUrl` it was saved with, so changing the address or protocol invalidates it instead of sending an old key to a new host
 - The audit master key lives only in the system keychain, never in SQLite
 - New local file paths are not passed from the frontend: upload uses `LocalFiles` + `localToken`, download uses `LocalSaveTargets` + `saveToken`, both valid for 10 minutes and single-use
 
@@ -78,6 +78,10 @@ A scope hit **does not** open the native dialog, but the backend still fully rec
 - The frontend only sees redacted text; a broken chain raises a warning and there is **no repair button**
 
 The following constants are part of the on-disk format and **must not be touched by the rename**, or existing audit chains break immediately: the HKDF `info`, the hash chain domain separator, the anchor HMAC domain separator and `POLICY_VERSION`.
+
+The anchor itself cannot be rolled back by a write. Before appending anything, `append` compares against the anchor and returns `AuditError::Truncated` — refusing the write — when **the anchor seq is above the database maximum (tail deleted)** or **the ledger is non-empty but the anchor file is missing**. Without that check the next normal append would rewrite the anchor with a smaller seq, `verify` would return `valid: true` again, and the truncation evidence would be gone for good. `reconcile_head` only repairs the genuine crash window (database ahead of the anchor — `write_head` replaces the file by atomic rename, so a crash leaves the previous anchor); it never rebuilds a missing anchor.
+
+The `sshai` prefix of `POLICY_VERSION` is frozen like the constants above, but the version number itself is bumped by the rule table (currently `sshai-policy-p2b-2`). Its purpose is to mark *which rule table a historical decision came from*; freezing the number would make new and old decisions indistinguishable.
 
 ### 7. Webview hardening
 

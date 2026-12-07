@@ -1,25 +1,79 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { AuditKeyStatus, LlmModelCatalog, LlmProvider, LlmSettingsInput, LlmTestResult } from "../bindings";
+import type {
+  AppSettings,
+  AuditKeyStatus,
+  LlmModelCatalog,
+  LlmProvider,
+  LlmProviderInput,
+  LlmProviderKind,
+  LlmSettings,
+  LlmTestResult,
+} from "../bindings";
+import ConfirmDialog from "../components/common/ConfirmDialog";
 import SegmentedControl from "../components/common/SegmentedControl";
 import { toErrorView, type ErrorView } from "../lib/errors";
-import { PROVIDER_PROFILES, isPresetModel, presetsFor } from "../lib/settings/model-presets";
+import {
+  PROVIDER_TEMPLATES,
+  providerKindLabel,
+  type ProviderTemplate,
+} from "../lib/settings/provider-templates";
 import { useRuntimeStore } from "../stores/runtime";
 
 type LoadState = "loading" | "ready" | "error";
 
+type ProviderForm = {
+  label: string;
+  kind: LlmProviderKind;
+  baseUrl: string;
+};
+
+const EMPTY_FORM: ProviderForm = {
+  label: "",
+  kind: "openaiCompatible",
+  baseUrl: "",
+};
+
+function sameModels(left: string[], right: string[]): boolean {
+  if (left.length !== right.length) return false;
+  const a = [...left].sort();
+  const b = [...right].sort();
+  return a.every((value, index) => value === b[index]);
+}
+
+function localError(field: "label" | "baseUrl" | "apiKey" | "model"): ErrorView {
+  const recovery =
+    field === "label"
+      ? "请填写供应商名称。"
+      : field === "baseUrl"
+        ? "请填写接口根路径。"
+        : field === "apiKey"
+          ? "API Key 只在提交时一次性读取，不会保存到页面状态。"
+          : "请填写模型名称。";
+  return {
+    title: "输入不符合要求",
+    recovery,
+    code: "invalidArgument",
+    retryable: false,
+    field,
+    retryAfterMs: null,
+  };
+}
+
 /**
- * LLM settings page.
+ * LLM settings page (contract v2.0).
+ *
+ * Models are managed per saved provider: a provider owns its endpoint, API key
+ * and model list, and the chat can only use models from those lists. Discovery
+ * results are imported explicitly; nothing becomes runnable on its own.
  *
  * Security notes:
  * - the API key is a **single-shot** value: it lives in a ref + uncontrolled
  *   `<input type="password">`, never in React state or Zustand, and the DOM value
  *   is cleared after submit/cancel/unmount (AGENTS.md §4 rule 2);
- * - the page only ever reads back `apiKeyConfigured: boolean`, never the key;
- * - choosing a model preset touches the form only — nothing contacts a provider.
- *
- * The model field is free text on purpose: the contract has no "list models"
- * command, so a fixed dropdown would silently forbid valid model names.
+ * - only `apiKeyConfigured: boolean` is ever read back, never the key;
+ * - templates and model presets only fill the form — nothing contacts a provider
+ *   until the user explicitly asks for discovery or a self-test.
  */
 export default function SettingsPage() {
   const runtimeStatus = useRuntimeStore((state) => state.status);
@@ -29,22 +83,33 @@ export default function SettingsPage() {
   const [error, setError] = useState<ErrorView | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const [provider, setProvider] = useState<LlmProvider>("ollama");
-  const [baseUrl, setBaseUrl] = useState(PROVIDER_PROFILES.ollama.defaultBaseUrl);
-  const [model, setModel] = useState("");
-  const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
+  const [settings, setSettings] = useState<LlmSettings | null>(null);
   const [policyVersion, setPolicyVersion] = useState("");
   const [auditKeyStatus, setAuditKeyStatus] = useState<AuditKeyStatus>("unavailable");
-  const [modelTouched, setModelTouched] = useState(false);
+
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [templateId, setTemplateId] = useState(PROVIDER_TEMPLATES[0].id);
+  const [form, setForm] = useState<ProviderForm>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
-  /** Configuration the backend actually stores; the self-test uses only this. */
-  const [saved, setSaved] = useState<LlmSettingsInput | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<LlmTestResult | null>(null);
-  const [testError, setTestError] = useState<ErrorView | null>(null);
-  /** Provider-advertised models; `null` until asked, or when unavailable. */
+
+  const [models, setModels] = useState<string[]>([]);
+  const [newModel, setNewModel] = useState("");
+  const [modelNotice, setModelNotice] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<LlmModelCatalog | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [testingModel, setTestingModel] = useState<string | null>(null);
+  const [testResult, setTestResult] = useState<{ model: string; result: LlmTestResult } | null>(null);
+  const [testError, setTestError] = useState<{ model: string; error: ErrorView } | null>(null);
+
+  const [defaultProviderId, setDefaultProviderId] = useState("");
+  const [defaultModel, setDefaultModel] = useState("");
+  const [defaultBusy, setDefaultBusy] = useState(false);
+
+  const [leaveIntent, setLeaveIntent] = useState<{ run: () => void } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<LlmProvider | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [deleteError, setDeleteError] = useState<ErrorView | null>(null);
 
   /** Uncontrolled one-shot secret. Never mirrored into React state. */
   const apiKeyRef = useRef<HTMLInputElement>(null);
@@ -55,25 +120,55 @@ export default function SettingsPage() {
 
   const client = runtime?.client ?? null;
 
+  const applySettings = useCallback((next: AppSettings) => {
+    setSettings(next.llm);
+    setPolicyVersion(next.policyVersion);
+    setAuditKeyStatus(next.auditKeyStatus);
+  }, []);
+
+  const syncDefaults = useCallback((llm: LlmSettings) => {
+    const providerId = llm.defaultProviderId ?? llm.providers[0]?.providerId ?? "";
+    setDefaultProviderId(providerId);
+    setDefaultModel(
+      llm.defaultProviderId && llm.defaultProviderId === providerId ? llm.defaultModel : "",
+    );
+  }, []);
+
+  /** Switches the detail panels to one saved provider and drops any draft. */
+  const selectProviderFrom = useCallback(
+    (llm: LlmSettings, providerId: string | null) => {
+      const provider = providerId
+        ? llm.providers.find((candidate) => candidate.providerId === providerId) ?? null
+        : null;
+      setSelectedId(provider?.providerId ?? null);
+      setCreating(false);
+      setForm(
+        provider
+          ? { label: provider.label, kind: provider.kind, baseUrl: provider.baseUrl }
+          : EMPTY_FORM,
+      );
+      setModels(provider ? [...provider.models] : []);
+      setNewModel("");
+      setModelNotice(null);
+      setCatalog(null);
+      setTestResult(null);
+      setTestError(null);
+      clearApiKeyInput();
+    },
+    [clearApiKeyInput],
+  );
+
   useEffect(() => {
     if (!client) return;
     let active = true;
     setState("loading");
     void (async () => {
       try {
-        const settings = await client.commands.settingsGet();
+        const next = await client.commands.settingsGet();
         if (!active) return;
-        setProvider(settings.llm.provider);
-        setBaseUrl(settings.llm.baseUrl);
-        setModel(settings.llm.model);
-        setApiKeyConfigured(settings.llm.apiKeyConfigured);
-        setPolicyVersion(settings.policyVersion);
-        setAuditKeyStatus(settings.auditKeyStatus);
-        setSaved({
-          provider: settings.llm.provider,
-          baseUrl: settings.llm.baseUrl,
-          model: settings.llm.model,
-        });
+        applySettings(next);
+        syncDefaults(next.llm);
+        selectProviderFrom(next.llm, next.llm.providers[0]?.providerId ?? null);
         setState("ready");
       } catch (reason) {
         if (!active) return;
@@ -84,98 +179,111 @@ export default function SettingsPage() {
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, applySettings, syncDefaults, selectProviderFrom]);
 
   // The secret must not survive unmount.
   useEffect(() => clearApiKeyInput, [clearApiKeyInput]);
 
-  const profile = PROVIDER_PROFILES[provider];
+  const provider =
+    settings?.providers.find((candidate) => candidate.providerId === selectedId) ?? null;
+  const defaultProvider =
+    settings?.providers.find((candidate) => candidate.providerId === defaultProviderId) ?? null;
 
-  /**
-   * The self-test runs against the **saved** configuration, so an unsaved edit
-   * must block it instead of silently testing the previous endpoint.
-   */
-  const dirty =
-    saved !== null &&
-    (provider !== saved.provider ||
-      baseUrl.trim() !== saved.baseUrl ||
-      model.trim() !== saved.model);
+  const formDirty =
+    !creating &&
+    provider !== null &&
+    (form.label.trim() !== provider.label ||
+      form.kind !== provider.kind ||
+      form.baseUrl.trim() !== provider.baseUrl);
+  const modelsDirty = !creating && provider !== null && !sameModels(models, provider.models);
+  const unsaved = creating
+    ? form.label.trim() !== "" || form.baseUrl.trim() !== ""
+    : formDirty || modelsDirty;
+  const defaultDirty =
+    settings !== null &&
+    (defaultProviderId !== (settings.defaultProviderId ?? "") ||
+      defaultModel !== settings.defaultModel);
 
-  // A result belongs to the configuration it was measured against.
-  useEffect(() => {
+  const isDefaultModel = (model: string) =>
+    settings?.defaultProviderId === provider?.providerId &&
+    settings?.defaultModel === model;
+
+  /** Runs a navigation action unless a draft would be lost. */
+  const guarded = (run: () => void) => {
+    if (busy) return;
+    if (unsaved) {
+      setLeaveIntent({ run });
+      return;
+    }
+    run();
+  };
+
+  const startCreate = (template: ProviderTemplate = PROVIDER_TEMPLATES[0]) => {
+    setCreating(true);
+    setSelectedId(null);
+    setTemplateId(template.id);
+    setForm({ label: template.label, kind: template.kind, baseUrl: template.baseUrl });
+    setModels([]);
+    setNewModel("");
+    setModelNotice(null);
+    setCatalog(null);
     setTestResult(null);
     setTestError(null);
-  }, [provider, baseUrl, model]);
-
-  const chooseProvider = (next: LlmProvider) => {
-    if (next === provider) return;
-    setProvider(next);
-    setModelTouched(false);
-    // Switching provider resets the endpoint to that provider's default: an
-    // OpenAI base URL left behind would point an Ollama request at the internet.
-    setBaseUrl(PROVIDER_PROFILES[next].defaultBaseUrl);
-    setModel("");
-    setNotice(null);
+    clearApiKeyInput();
   };
 
-  const choosePreset = (nextModel: string) => {
-    setModel(nextModel);
-    setModelTouched(true);
-    setNotice(null);
+  const chooseTemplate = (template: ProviderTemplate) => {
+    setTemplateId(template.id);
+    // Templates are form fillers: they overwrite the fields deliberately.
+    setForm({ label: template.label, kind: template.kind, baseUrl: template.baseUrl });
   };
 
-  /**
-   * Asks the provider which models it actually has (contract v1.5).
-   *
-   * This is the only way to know a model name is real before saving. It uses the
-   * **saved** endpoint and key, so it must stay disabled while the form is dirty;
-   * a failed query reports "unavailable" and the field stays free text.
-   */
-  const fetchModels = async () => {
-    if (!client || busy || dirty || fetchingModels) return;
-    setFetchingModels(true);
-    setCatalog(null);
-    try {
-      const result = await client.commands.settingsListModels();
-      setCatalog(result);
-      setNotice(
-        result.source === "provider"
-          ? result.models.length > 0
-            ? `提供方报告了 ${result.models.length} 个模型。点击可填入模型名，仍需保存。`
-            : "提供方报告没有可用模型。"
-          : "无法获取模型列表；可以直接输入模型名。",
-      );
-    } catch (reason) {
-      // A discovery failure is informational, not a settings error: the manual
-      // field remains the supported path.
-      setCatalog(null);
-      setTestError(toErrorView(reason));
-    } finally {
-      setFetchingModels(false);
-    }
-  };
-
-  const save = async () => {
+  const submitProvider = async () => {
     if (!client || busy) return;
+    if (!form.label.trim()) {
+      setError(localError("label"));
+      return;
+    }
+    if (!form.baseUrl.trim()) {
+      setError(localError("baseUrl"));
+      return;
+    }
     setBusy(true);
     setError(null);
     setNotice(null);
+    const input: LlmProviderInput = {
+      label: form.label.trim(),
+      kind: form.kind,
+      baseUrl: form.baseUrl.trim(),
+    };
     try {
-      const input: LlmSettingsInput = { provider, baseUrl: baseUrl.trim(), model: model.trim() };
-      const settings = await client.commands.settingsUpdateLlm(input);
-      setApiKeyConfigured(settings.llm.apiKeyConfigured);
-      setPolicyVersion(settings.policyVersion);
-      setAuditKeyStatus(settings.auditKeyStatus);
-      // Mirror the stored (trimmed) values so "unsaved changes" reflects reality.
-      setProvider(settings.llm.provider);
-      setBaseUrl(settings.llm.baseUrl);
-      setModel(settings.llm.model);
-      setSaved({
-        provider: settings.llm.provider,
-        baseUrl: settings.llm.baseUrl,
-        model: settings.llm.model,
-      });
-      setNotice("模型设置已保存。");
+      if (creating) {
+        const before = new Set(settings?.providers.map((item) => item.providerId) ?? []);
+        const next = await client.commands.settingsCreateProvider(input);
+        applySettings(next);
+        syncDefaults(next.llm);
+        const created =
+          next.llm.providers.find((item) => !before.has(item.providerId)) ?? null;
+        selectProviderFrom(next.llm, created?.providerId ?? null);
+        setNotice("供应商已添加。下一步：添加模型清单，OpenAI 兼容供应商还需要提交 API Key。");
+      } else if (provider) {
+        const next = await client.commands.settingsUpdateProvider(provider.providerId, input);
+        applySettings(next);
+        const updated =
+          next.llm.providers.find((item) => item.providerId === provider.providerId) ?? null;
+        setForm(
+          updated
+            ? { label: updated.label, kind: updated.kind, baseUrl: updated.baseUrl }
+            : EMPTY_FORM,
+        );
+        if (updated && updated.kind !== provider.kind) {
+          setNotice("供应商已更新。协议变化后，已保存的 API Key 不再与该端点绑定，请重新提交。");
+        } else if (updated && updated.baseUrl !== provider.baseUrl) {
+          setNotice("供应商已更新。地址变化后，已保存的 API Key 不再与该端点绑定，请重新提交。");
+        } else {
+          setNotice("供应商已更新。");
+        }
+      }
     } catch (reason) {
       setError(toErrorView(reason));
     } finally {
@@ -183,51 +291,56 @@ export default function SettingsPage() {
     }
   };
 
-  /**
-   * One minimal request through the backend; nothing is persisted.
-   *
-   * The model name is passed explicitly (contract v1.5) so the unsaved field can
-   * be checked before saving. `null` means "use the saved default", which is the
-   * normal path when the form is clean. Provider/base URL still come from saved
-   * settings, so an unsaved endpoint can never be probed.
-   */
-  const testConnection = async () => {
-    if (!client || busy || testing || dirty) return;
-    setTesting(true);
-    setTestResult(null);
-    setTestError(null);
+  const cancelForm = () => {
+    guarded(() => {
+      if (creating) {
+        setCreating(false);
+        const first = settings?.providers[0];
+        if (settings && first) selectProviderFrom(settings, first.providerId);
+        else {
+          setSelectedId(null);
+          setForm(EMPTY_FORM);
+          setModels([]);
+        }
+      } else if (settings && provider) {
+        selectProviderFrom(settings, provider.providerId);
+      }
+    });
+  };
+
+  const confirmDelete = async () => {
+    if (!client || !deleteTarget || deleteBusy) return;
+    setDeleteBusy(true);
+    setDeleteError(null);
+    const deletedLabel = deleteTarget.label;
     try {
-      setTestResult(await client.commands.settingsTestLlm(null));
+      const next = await client.commands.settingsDeleteProvider(deleteTarget.providerId);
+      applySettings(next);
+      syncDefaults(next.llm);
+      selectProviderFrom(next.llm, next.llm.providers[0]?.providerId ?? null);
+      setDeleteTarget(null);
+      setNotice(`已删除供应商「${deletedLabel}」及其模型清单和 API Key。`);
     } catch (reason) {
-      setTestError(toErrorView(reason));
+      setDeleteError(toErrorView(reason));
     } finally {
-      setTesting(false);
+      setDeleteBusy(false);
     }
   };
 
   const saveApiKey = async () => {
-    if (!client || busy) return;
+    if (!client || !provider || busy || formDirty) return;
     const value = apiKeyRef.current?.value ?? "";
     if (!value.trim()) {
-      setError({
-        title: "请输入 API Key",
-        recovery: "API Key 只在提交时一次性读取，不会保存到页面状态。",
-        code: "invalidArgument",
-        retryable: false,
-        field: "apiKey",
-        retryAfterMs: null,
-      });
+      setError(localError("apiKey"));
       return;
     }
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const settings = await client.commands.settingsSetApiKey(value);
-      setApiKeyConfigured(settings.llm.apiKeyConfigured);
-      setPolicyVersion(settings.policyVersion);
-      setAuditKeyStatus(settings.auditKeyStatus);
-      setNotice("API Key 已提交。页面不会回读或显示它。");
+      const next = await client.commands.settingsSetProviderApiKey(provider.providerId, value);
+      applySettings(next);
+      setNotice(`「${provider.label}」的 API Key 已提交。页面不会回读或显示它。`);
     } catch (reason) {
       setError(toErrorView(reason));
     } finally {
@@ -238,20 +351,155 @@ export default function SettingsPage() {
   };
 
   const clearApiKey = async () => {
-    if (!client || busy) return;
+    if (!client || !provider || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const settings = await client.commands.settingsClearApiKey();
-      setApiKeyConfigured(settings.llm.apiKeyConfigured);
-      setPolicyVersion(settings.policyVersion);
-      setAuditKeyStatus(settings.auditKeyStatus);
-      setNotice("已清除保存的 API Key。");
+      const next = await client.commands.settingsClearProviderApiKey(provider.providerId);
+      applySettings(next);
+      setNotice(`已清除「${provider.label}」保存的 API Key。`);
     } catch (reason) {
       setError(toErrorView(reason));
     } finally {
       setBusy(false);
+    }
+  };
+
+  const addModel = () => {
+    const value = newModel.trim();
+    if (!value) return;
+    if (value.length > 128 || /[\u0000-\u001f\u007f]/.test(value)) {
+      setModelNotice("模型名需为 1–128 个字符，且不能包含控制字符。");
+      return;
+    }
+    if (models.includes(value)) {
+      setModelNotice("该模型已在清单中。");
+      return;
+    }
+    if (models.length >= 500) {
+      setModelNotice("模型清单已达上限（500）。");
+      return;
+    }
+    setModels([...models, value].sort());
+    setNewModel("");
+    setModelNotice(null);
+  };
+
+  const removeModel = (model: string) => {
+    if (isDefaultModel(model)) {
+      setModelNotice("当前默认模型不能从清单移除，请先在「默认模型」中更换。");
+      return;
+    }
+    setModels(models.filter((candidate) => candidate !== model));
+    setCatalog(null);
+    setModelNotice(null);
+  };
+
+  const saveModels = async () => {
+    if (!client || !provider || busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await client.commands.settingsUpdateProviderModels(
+        provider.providerId,
+        models,
+      );
+      applySettings(next);
+      const updated =
+        next.llm.providers.find((item) => item.providerId === provider.providerId) ?? null;
+      setModels(updated ? [...updated.models] : []);
+      setCatalog(null);
+      setNotice("模型清单已保存。对话面板现在可以使用这张清单。");
+    } catch (reason) {
+      setError(toErrorView(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fetchModels = async () => {
+    if (!client || !provider || busy || fetchingModels || formDirty) return;
+    setFetchingModels(true);
+    setCatalog(null);
+    setError(null);
+    setNotice(null);
+    try {
+      const result = await client.commands.settingsListModels(provider.providerId);
+      setCatalog(result);
+      setNotice(
+        result.source === "provider"
+          ? result.models.length > 0
+            ? `提供方报告了 ${result.models.length} 个模型。可逐个或全部导入，导入后仍需保存清单。`
+            : "提供方报告没有可用模型；可以手动添加。"
+          : "无法获取模型列表；可以手动添加模型名。",
+      );
+    } catch (reason) {
+      setCatalog(null);
+      setError(toErrorView(reason));
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const importModel = (model: string) => {
+    if (models.includes(model)) return;
+    if (models.length >= 500) {
+      setModelNotice("模型清单已达上限（500）。");
+      return;
+    }
+    setModels([...models, model].sort());
+    setModelNotice(null);
+  };
+
+  const importAll = () => {
+    if (!catalog || catalog.source !== "provider") return;
+    const merged = [...new Set([...models, ...catalog.models])].sort().slice(0, 500);
+    setModels(merged);
+    setModelNotice(
+      catalog.models.length + models.length > 500 ? "已导入到上限（500）。" : null,
+    );
+  };
+
+  const testModel = async (model: string) => {
+    if (!client || !provider || busy || testingModel || formDirty || modelsDirty) return;
+    setTestingModel(model);
+    setTestResult(null);
+    setTestError(null);
+    try {
+      const result = await client.commands.settingsTestLlm(provider.providerId, model);
+      setTestResult({ model, result });
+    } catch (reason) {
+      setTestError({ model, error: toErrorView(reason) });
+    } finally {
+      setTestingModel(null);
+    }
+  };
+
+  const chooseDefaultProvider = (providerId: string) => {
+    setDefaultProviderId(providerId);
+    const next = settings?.providers.find((item) => item.providerId === providerId) ?? null;
+    setDefaultModel(next?.models[0] ?? "");
+  };
+
+  const saveDefault = async () => {
+    if (!client || defaultBusy || busy || !defaultProviderId || !defaultModel) return;
+    setDefaultBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await client.commands.settingsUpdateLlm({
+        defaultProviderId,
+        defaultModel,
+      });
+      applySettings(next);
+      syncDefaults(next.llm);
+      setNotice("默认模型已保存。新对话会默认使用该供应商与模型。");
+    } catch (reason) {
+      setError(toErrorView(reason));
+    } finally {
+      setDefaultBusy(false);
     }
   };
 
@@ -267,7 +515,7 @@ export default function SettingsPage() {
     );
   }
 
-  if (!client || state === "error") {
+  if (!client || state === "error" || !settings) {
     return (
       <section className="panel error-panel" role="alert">
         <p className="panel-eyebrow">无法读取设置</p>
@@ -278,6 +526,11 @@ export default function SettingsPage() {
     );
   }
 
+  const importable =
+    catalog?.source === "provider"
+      ? catalog.models.filter((model) => !models.includes(model))
+      : [];
+
   return (
     <section className="settings-page">
       <header className="page-header">
@@ -285,7 +538,7 @@ export default function SettingsPage() {
           <p className="page-eyebrow">模型</p>
           <h1>设置</h1>
           <p className="page-description">
-            选择 AI 使用的模型。API Key 只在提交时一次性读取，页面不会回读、显示或缓存它。
+            管理多个模型供应商。每个供应商有自己的地址、API Key 和模型清单；对话与自检只能使用已保存的清单。
           </p>
         </div>
       </header>
@@ -305,232 +558,579 @@ export default function SettingsPage() {
 
       <div className="settings-layout">
         <div className="settings-main">
-        <section className="panel settings-panel">
-          <h2>模型服务</h2>
-
-          <div className="field">
-            <span>提供方</span>
-            <SegmentedControl
-              label="模型提供方"
-              value={provider}
-              onChange={chooseProvider}
-              disabled={busy}
-              options={[
-                { value: "ollama", label: "Ollama 本地" },
-                { value: "openaiCompatible", label: "OpenAI 兼容" },
-              ]}
-            />
-            <small className="field-hint">{profile.help}</small>
-          </div>
-
-          <label className="field">
-            <span>Base URL</span>
-            <input
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder={profile.defaultBaseUrl}
-              maxLength={512}
-              aria-label="Base URL"
-              disabled={busy}
-            />
-            <small className="field-hint">
-              接口根路径，不要带查询参数或片段；非本机地址必须使用 https。
-            </small>
-          </label>
-
-          <label className="field">
-            <span>模型</span>
-            <input
-              value={model}
-              onChange={(event) => {
-                setModel(event.target.value);
-                setModelTouched(true);
-              }}
-              placeholder="选择下方预设，或直接输入模型名"
-              maxLength={128}
-              aria-label="模型名称"
-              disabled={busy}
-            />
-            {model && isPresetModel(provider, model) && (
-              <small className="field-hint">
-                {presetsFor(provider).find((preset) => preset.model === model)?.note}
-              </small>
-            )}
-            {model && !isPresetModel(provider, model) && !modelTouched && (
-              <small className="field-hint">自定义模型名，将原样发送给该提供方。</small>
-            )}
-          </label>
-
-          <div className="field">
-            <span>预设模型</span>
-            <div className="model-presets" role="group" aria-label="预设模型">
-              {presetsFor(provider).map((preset) => (
-                <button
-                  key={preset.model}
-                  type="button"
-                  className={`model-preset${model === preset.model ? " selected" : ""}`}
-                  aria-pressed={model === preset.model}
-                  disabled={busy}
-                  onClick={() => choosePreset(preset.model)}
-                >
-                  <strong>{preset.label}</strong>
-                  <span className="model-preset-id">{preset.model}</span>
-                  <span className="model-preset-note">{preset.note}</span>
-                </button>
-              ))}
-            </div>
-            <small className="field-hint">
-              预设只是填表建议，不联网。要确认真实可用模型，用下方「从提供方获取模型列表」。
-            </small>
-          </div>
-
-          <div className="field">
-            <span>提供方模型</span>
-            <div className="settings-actions">
+          <section className="panel settings-panel">
+            <div className="settings-panel-header">
+              <h2>供应商</h2>
               <button
                 type="button"
-                className="ghost-button"
-                disabled={busy || dirty || fetchingModels}
-                onClick={() => void fetchModels()}
+                className="ghost-button small"
+                disabled={busy}
+                onClick={() => guarded(() => startCreate())}
               >
-                {fetchingModels ? "查询中…" : "从提供方获取模型列表"}
+                添加供应商
               </button>
             </div>
-            {catalog?.source === "provider" && catalog.models.length > 0 && (
-              <div className="model-presets" role="group" aria-label="提供方模型">
-                {catalog.models.map((name) => (
-                  <button
-                    key={name}
-                    type="button"
-                    className={`model-preset${model === name ? " selected" : ""}`}
-                    aria-pressed={model === name}
-                    disabled={busy}
-                    onClick={() => choosePreset(name)}
-                  >
-                    <span className="model-preset-id">{name}</span>
-                  </button>
+
+            {settings.providers.length === 0 && !creating ? (
+              <div className="settings-empty">
+                <p className="field-hint">
+                  还没有保存的供应商。选择一个模板开始；模板只填表，不联网。
+                </p>
+                <div className="model-presets" role="group" aria-label="供应商模板">
+                  {PROVIDER_TEMPLATES.map((template) => (
+                    <button
+                      key={template.id}
+                      type="button"
+                      className="model-preset"
+                      disabled={busy}
+                      onClick={() => startCreate(template)}
+                    >
+                      <strong>{template.label}</strong>
+                      <span className="model-preset-id">
+                        {template.baseUrl || "手动填写地址"}
+                      </span>
+                      <span className="model-preset-note">{template.help}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <ul className="provider-list">
+                {settings.providers.map((item) => (
+                  <li key={item.providerId}>
+                    <button
+                      type="button"
+                      className={`provider-card${item.providerId === selectedId && !creating ? " selected" : ""}`}
+                      aria-label={`${item.label}${settings.defaultProviderId === item.providerId ? "（默认）" : ""}`}
+                      aria-pressed={item.providerId === selectedId && !creating}
+                      disabled={busy}
+                      onClick={() =>
+                        guarded(() => selectProviderFrom(settings, item.providerId))
+                      }
+                    >
+                      <span className="provider-card-head">
+                        <strong>{item.label}</strong>
+                        {settings.defaultProviderId === item.providerId && (
+                          <span className="provider-default-badge">默认</span>
+                        )}
+                      </span>
+                      <span className="provider-card-meta">
+                        {providerKindLabel(item.kind)} · {item.baseUrl}
+                      </span>
+                      <span className="provider-card-meta">
+                        {item.models.length} 个模型 ·{" "}
+                        {item.apiKeyConfigured
+                          ? "密钥已配置"
+                          : item.kind === "ollama"
+                            ? "本地通常无需密钥"
+                            : "密钥未配置"}
+                      </span>
+                    </button>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
-            {catalog?.source === "provider" && catalog.models.length === 0 && (
-              <small className="field-hint">提供方报告没有可用模型；可以手动输入。</small>
-            )}
-            <small className="field-hint">
-              只使用已保存的地址与密钥；查询不写设置、不写审计。列表不可用时仍可直接输入模型名。
-            </small>
-          </div>
+          </section>
 
-          <div className="settings-actions">
-            <button
-              type="button"
-              className="primary-button"
-              disabled={busy || !model.trim() || !baseUrl.trim()}
-              onClick={() => void save()}
+          {(creating || provider) && (
+            <section
+              className="panel settings-panel"
+              aria-label={creating ? "添加供应商" : "编辑供应商"}
             >
-              {busy ? "保存中…" : "保存模型设置"}
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              disabled={busy || testing || dirty || !model.trim()}
-              onClick={() => void testConnection()}
-            >
-              {testing ? "测试中…" : "测试连接"}
-            </button>
-          </div>
-          <small className="field-hint">
-            {dirty
-              ? "有未保存的修改：自检使用已保存的配置，请先保存再测试。"
-              : "自检会向该提供方发送一次最小请求（不含对话内容），不写对话或审计记录。"}
-          </small>
+              <h2>{creating ? "添加供应商" : "编辑供应商"}</h2>
 
-          <div className="settings-test" aria-live="polite">
-            {testing && <p role="status">正在连接模型服务…</p>}
-            {testResult && (
-              <div className="alert" role="status">
-                <strong>自检成功：往返 {testResult.latencyMs} ms</strong>
-                <pre className="settings-test-preview">
-                  {testResult.replyPreview || "（模型返回了空文本）"}
-                </pre>
+              {creating && (
+                <div className="field">
+                  <span>模板</span>
+                  <div className="model-presets" role="group" aria-label="供应商模板">
+                    {PROVIDER_TEMPLATES.map((template) => (
+                      <button
+                        key={template.id}
+                        type="button"
+                        className={`model-preset${templateId === template.id ? " selected" : ""}`}
+                        aria-pressed={templateId === template.id}
+                        disabled={busy}
+                        onClick={() => chooseTemplate(template)}
+                      >
+                        <strong>{template.label}</strong>
+                        <span className="model-preset-id">{providerKindLabel(template.kind)}</span>
+                        <span className="model-preset-note">{template.help}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <small className="field-hint">
+                    选择模板会覆盖下列字段；之后仍可自由修改。
+                  </small>
+                </div>
+              )}
+
+              <label className="field">
+                <span>名称</span>
+                <input
+                  value={form.label}
+                  onChange={(event) => setForm((current) => ({ ...current, label: event.target.value }))}
+                  maxLength={64}
+                  aria-label="供应商名称"
+                  disabled={busy}
+                />
+                <small className="field-hint">用于区分多个供应商，不能重名。</small>
+              </label>
+
+              <div className="field">
+                <span>协议</span>
+                <SegmentedControl
+                  label="模型协议"
+                  value={form.kind}
+                  onChange={(kind) => setForm((current) => ({ ...current, kind }))}
+                  disabled={busy}
+                  options={[
+                    { value: "ollama", label: "Ollama" },
+                    { value: "openaiCompatible", label: "OpenAI 兼容" },
+                  ]}
+                />
+                <small className="field-hint">
+                  协议决定请求格式；OpenAI、DeepSeek、OpenRouter 和自建 vLLM 都使用
+                  OpenAI 兼容协议。
+                </small>
               </div>
-            )}
-            {testError && (
-              <div className="alert error" role="alert">
-                <strong>{testError.title}</strong>
-                <p>{testError.recovery}</p>
-                <p className="panel-error-code">错误码：{testError.code}</p>
+
+              <label className="field">
+                <span>Base URL</span>
+                <input
+                  value={form.baseUrl}
+                  onChange={(event) =>
+                    setForm((current) => ({ ...current, baseUrl: event.target.value }))
+                  }
+                  placeholder="https://api.example.com/v1"
+                  maxLength={2048}
+                  aria-label="Base URL"
+                  disabled={busy}
+                />
+                <small className="field-hint">
+                  接口根路径，不要带查询参数或片段；非本机地址必须使用 https。
+                </small>
+              </label>
+
+              {form.kind === "openaiCompatible" && (
+                <p className="dialog-note" role="note">
+                  OpenAI 兼容供应商通常需要 API Key。保存供应商后，在右侧密钥面板一次性提交；
+                  修改地址或协议会使旧密钥失效，需要重新提交。
+                </p>
+              )}
+
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy}
+                  onClick={() => void submitProvider()}
+                >
+                  {busy ? "保存中…" : creating ? "保存供应商" : "保存修改"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy}
+                  onClick={cancelForm}
+                >
+                  取消
+                </button>
+                {!creating && provider && (
+                  <button
+                    type="button"
+                    className="ghost-button danger"
+                    disabled={busy}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setDeleteTarget(provider);
+                    }}
+                  >
+                    删除供应商
+                  </button>
+                )}
               </div>
-            )}
-          </div>
-        </section>
+              {formDirty && (
+                <small className="field-hint">
+                  有未保存的供应商修改。保存后才能从提供方获取模型、测试连接或提交密钥。
+                </small>
+              )}
+            </section>
+          )}
+
+          {provider && !creating && (
+            <section className="panel settings-panel" aria-label="模型清单">
+              <h2>模型清单</h2>
+              <p className="field-hint">
+                对话和自检只能使用这张清单中的模型。清单为空时无法发送消息；移除当前默认模型会被拒绝。
+              </p>
+
+              {models.length === 0 ? (
+                <p className="settings-key-status">还没有模型。可以手动添加，或从提供方导入。</p>
+              ) : (
+                <ul className="model-list" aria-label="模型清单">
+                  {models.map((model) => (
+                    <li key={model} className="model-row">
+                      <span className="model-row-name">
+                        {model}
+                        {isDefaultModel(model) && (
+                          <span className="model-default-badge">默认</span>
+                        )}
+                      </span>
+                      <span className="settings-actions">
+                        <button
+                          type="button"
+                          className="ghost-button small"
+                          disabled={busy || Boolean(testingModel) || formDirty || modelsDirty}
+                          onClick={() => void testModel(model)}
+                        >
+                          {testingModel === model ? "测试中…" : "测试"}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-button small danger"
+                          disabled={busy || isDefaultModel(model)}
+                          title={
+                            isDefaultModel(model)
+                              ? "默认模型不能移除，请先在「默认模型」中更换"
+                              : undefined
+                          }
+                          onClick={() => removeModel(model)}
+                        >
+                          移除
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              <div className="settings-inline">
+                <input
+                  value={newModel}
+                  onChange={(event) => setNewModel(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      addModel();
+                    }
+                  }}
+                  maxLength={128}
+                  placeholder="输入模型名，例如 qwen2.5-coder:7b"
+                  aria-label="新增模型名"
+                  disabled={busy}
+                />
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy || !newModel.trim()}
+                  onClick={addModel}
+                >
+                  添加
+                </button>
+              </div>
+              {modelNotice && (
+                <p className="settings-notice" role="status">
+                  {modelNotice}
+                </p>
+              )}
+
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy || !modelsDirty}
+                  onClick={() => void saveModels()}
+                >
+                  {busy ? "保存中…" : "保存模型清单"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  disabled={busy || fetchingModels || formDirty}
+                  onClick={() => void fetchModels()}
+                >
+                  {fetchingModels ? "查询中…" : "从提供方获取模型"}
+                </button>
+                {modelsDirty && (
+                  <span className="settings-unsaved" role="note">
+                    清单有未保存修改
+                  </span>
+                )}
+              </div>
+              {formDirty && (
+                <small className="field-hint">
+                  供应商信息有未保存修改。导入和测试使用已保存的地址与密钥，请先保存供应商。
+                </small>
+              )}
+
+              {catalog && (
+                <div className="settings-subpanel">
+                  <p className="settings-key-status">
+                    {catalog.source === "provider"
+                      ? `提供方模型（${catalog.models.length}）`
+                      : "提供方列表不可用"}
+                  </p>
+                  {importable.length > 0 ? (
+                    <>
+                      <div className="model-presets" role="group" aria-label="可导入模型">
+                        {importable.map((model) => (
+                          <button
+                            key={model}
+                            type="button"
+                            className="model-preset"
+                            disabled={busy}
+                            onClick={() => importModel(model)}
+                          >
+                            <span className="model-preset-id">{model}</span>
+                            <span className="model-preset-note">点击导入</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="settings-actions">
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          disabled={busy}
+                          onClick={importAll}
+                        >
+                          全部导入
+                        </button>
+                      </div>
+                    </>
+                  ) : catalog.source === "provider" ? (
+                    <p className="field-hint">
+                      {models.length > 0
+                        ? "提供方返回的模型都已在清单中。"
+                        : "提供方没有返回模型；可以手动添加。"}
+                    </p>
+                  ) : (
+                    <p className="field-hint">可以手动添加模型名。</p>
+                  )}
+                </div>
+              )}
+
+              <div className="settings-test" aria-live="polite">
+                {testingModel && <p role="status">正在连接模型服务…</p>}
+                {testResult && (
+                  <div className="alert" role="status">
+                    <strong>
+                      自检成功：{testResult.model} · 往返 {testResult.result.latencyMs} ms
+                    </strong>
+                    <pre className="settings-test-preview">
+                      {testResult.result.replyPreview || "（模型返回了空文本）"}
+                    </pre>
+                  </div>
+                )}
+                {testError && (
+                  <div className="alert error" role="alert">
+                    <strong>
+                      {testError.error.title}（{testError.model}）
+                    </strong>
+                    <p>{testError.error.recovery}</p>
+                    <p className="panel-error-code">错误码：{testError.error.code}</p>
+                  </div>
+                )}
+              </div>
+              <small className="field-hint">
+                自检会向该供应商发送一次最小请求（不含对话内容），不写对话或审计记录；测试按钮只在模型清单已保存时可用。
+              </small>
+            </section>
+          )}
         </div>
 
         <div className="settings-side">
-        <section className="panel settings-panel">
-          <h2>API Key</h2>
-          <p className="settings-key-status" role="status">
-            当前状态：
-            <strong>{apiKeyConfigured ? "已配置" : "未配置"}</strong>
-            {profile.requiresApiKey ? "（该提供方通常需要密钥）" : "（本地服务通常不需要）"}
-          </p>
+          <section className="panel settings-panel" aria-label="默认模型设置">
+            <h2>默认模型</h2>
+            <p className="field-hint">
+              新对话默认使用这里的供应商 + 模型。对话面板可以临时切换；只有「设为默认」会写回这里。
+            </p>
+            {settings.providers.length === 0 ? (
+              <p className="settings-key-status">先添加供应商和模型。</p>
+            ) : (
+              <>
+                <label className="field">
+                  <span>默认供应商</span>
+                  <select
+                    value={defaultProviderId}
+                    onChange={(event) => chooseDefaultProvider(event.target.value)}
+                    disabled={defaultBusy || busy}
+                  >
+                    {settings.providers.map((item) => (
+                      <option key={item.providerId} value={item.providerId}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>默认模型</span>
+                  <select
+                    value={defaultModel}
+                    onChange={(event) => setDefaultModel(event.target.value)}
+                    disabled={
+                      defaultBusy ||
+                      busy ||
+                      !defaultProvider ||
+                      defaultProvider.models.length === 0
+                    }
+                  >
+                    {!defaultProvider || defaultProvider.models.length === 0 ? (
+                      <option value="">该供应商没有模型</option>
+                    ) : (
+                      defaultProvider.models.map((model) => (
+                        <option key={model} value={model}>
+                          {model}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </label>
+                <div className="settings-actions">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={
+                      defaultBusy ||
+                      busy ||
+                      !defaultProviderId ||
+                      !defaultModel ||
+                      !defaultDirty
+                    }
+                    onClick={() => void saveDefault()}
+                  >
+                    {defaultBusy ? "保存中…" : "保存默认模型"}
+                  </button>
+                </div>
+                <p className="settings-key-status" role="status">
+                  当前默认：
+                  <strong>
+                    {settings.defaultProviderId
+                      ? `${settings.providers.find((item) => item.providerId === settings.defaultProviderId)?.label ?? "已删除"} / ${settings.defaultModel || "未设置"}`
+                      : "未设置"}
+                  </strong>
+                </p>
+                {defaultDirty && (
+                  <small className="field-hint">有未保存的默认模型修改。</small>
+                )}
+              </>
+            )}
+          </section>
 
-          {/*
-            Uncontrolled on purpose: the value is read from the DOM only at submit
-            time and cleared immediately. It never enters React state or Zustand.
-          */}
-          <label className="field">
-            <span>{apiKeyConfigured ? "替换 API Key" : "设置 API Key"}</span>
-            <input
-              ref={apiKeyRef}
-              type="password"
-              name="llm-api-key"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={8192}
-              placeholder="粘贴后将一次性提交"
-              aria-label="API Key"
-              disabled={busy}
-            />
-            <small className="field-hint">
-              提交后输入框立即清空；页面只保留「已配置/未配置」，无法回读密钥本身。
-            </small>
-          </label>
+          {provider && !creating && (
+            <section className="panel settings-panel" aria-label="API Key 管理">
+              <h2>API Key</h2>
+              <p className="settings-key-status" role="status">
+                当前状态：
+                <strong>{provider.apiKeyConfigured ? "已配置" : "未配置"}</strong>
+                {provider.kind === "ollama"
+                  ? "（本地服务通常不需要）"
+                  : "（OpenAI 兼容端点通常需要）"}
+              </p>
 
-          <div className="settings-actions">
-            <button type="button" className="primary-button" disabled={busy} onClick={() => void saveApiKey()}>
-              提交 API Key
-            </button>
-            <button
-              type="button"
-              className="ghost-button danger"
-              disabled={busy || !apiKeyConfigured}
-              onClick={() => void clearApiKey()}
-            >
-              清除已保存密钥
-            </button>
-          </div>
+              {/*
+                Uncontrolled on purpose: the value is read from the DOM only at
+                submit time and cleared immediately. It never enters React state
+                or Zustand.
+              */}
+              <label className="field">
+                <span>{provider.apiKeyConfigured ? "替换 API Key" : "设置 API Key"}</span>
+                <input
+                  key={provider.providerId}
+                  ref={apiKeyRef}
+                  type="password"
+                  name={`provider-key-${provider.providerId}`}
+                  autoComplete="off"
+                  spellCheck={false}
+                  /* The backend caps keys at 4096 characters. */
+                  maxLength={4096}
+                  placeholder="粘贴后将一次性提交"
+                  aria-label="API Key"
+                  disabled={busy || formDirty}
+                />
+                <small className="field-hint">
+                  提交后输入框立即清空；页面只保留「已配置/未配置」，无法回读密钥本身。密钥与当前
+                  Base URL 绑定，修改地址或协议后需要重新提交。
+                </small>
+              </label>
 
-          <p className="dialog-note" role="note">
-            远端模型的使用会产生数据外发。Signet 不会默认开启遥测；对话内容会发送给所选提供方，工具调用仍需逐项审批，执行结果在回填模型前脱敏。
-          </p>
-        </section>
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy || formDirty}
+                  onClick={() => void saveApiKey()}
+                >
+                  提交 API Key
+                </button>
+                <button
+                  type="button"
+                  className="ghost-button danger"
+                  disabled={busy || formDirty || !provider.apiKeyConfigured}
+                  onClick={() => void clearApiKey()}
+                >
+                  清除已保存密钥
+                </button>
+              </div>
+              {formDirty && (
+                <small className="field-hint">
+                  先保存供应商修改，避免把密钥绑定到旧地址。
+                </small>
+              )}
 
-        <section className="panel settings-panel" aria-label="安全状态">
-          <h2>安全状态</h2>
-          <p className="settings-key-status" role="status">
-            策略版本：<strong>{policyVersion || "未知"}</strong>
-          </p>
-          <p className="settings-key-status" role="status">
-            审计主密钥：<strong>{auditKeyStatus === "available" ? "可用" : "不可用"}</strong>
-          </p>
-          <p className="dialog-note" role="note">
-            {auditKeyStatus === "available"
-              ? "审批通过的工具调用会写入审计链；审计写入失败时执行会失败关闭，不会静默绕过。"
-              : "审计主密钥不可用：AI 工具执行会被阻止并返回 auditKeyUnavailable；手工终端仍可使用。"}
-          </p>
-        </section>
+              <p className="dialog-note" role="note">
+                远端模型的使用会产生数据外发。Signet 不会默认开启遥测；对话内容会发送给所选提供方，工具调用仍需逐项审批，执行结果在回填模型前脱敏。
+              </p>
+            </section>
+          )}
+
+          <section className="panel settings-panel" aria-label="安全状态">
+            <h2>安全状态</h2>
+            <p className="settings-key-status" role="status">
+              策略版本：<strong>{policyVersion || "未知"}</strong>
+            </p>
+            <p className="settings-key-status" role="status">
+              审计主密钥：<strong>{auditKeyStatus === "available" ? "可用" : "不可用"}</strong>
+            </p>
+            <p className="dialog-note" role="note">
+              {auditKeyStatus === "available"
+                ? "审批通过的工具调用会写入审计链；审计写入失败时执行会失败关闭，不会静默绕过。"
+                : "审计主密钥不可用：AI 工具执行会被阻止并返回 auditKeyUnavailable；手工终端仍可使用。"}
+            </p>
+          </section>
         </div>
       </div>
+
+      {leaveIntent && (
+        <ConfirmDialog
+          title="放弃未保存的修改？"
+          description="切换后会丢失当前未保存的供应商字段或模型清单修改。已保存的配置不受影响。"
+          confirmLabel="放弃并切换"
+          busy={false}
+          error={null}
+          onConfirm={() => {
+            const run = leaveIntent.run;
+            setLeaveIntent(null);
+            run();
+          }}
+          onCancel={() => setLeaveIntent(null)}
+        />
+      )}
+
+      {deleteTarget && (
+        <ConfirmDialog
+          title={`删除供应商「${deleteTarget.label}」？`}
+          description="将同时删除该供应商的模型清单和系统钥匙串中的 API Key，且无法撤销。若它是默认供应商，默认选择也会被清除。"
+          confirmLabel="删除供应商"
+          busy={deleteBusy}
+          error={deleteError}
+          onConfirm={() => void confirmDelete()}
+          onCancel={() => {
+            if (deleteBusy) return;
+            setDeleteTarget(null);
+            setDeleteError(null);
+          }}
+        />
+      )}
     </section>
   );
 }

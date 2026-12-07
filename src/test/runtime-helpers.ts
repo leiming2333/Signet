@@ -26,7 +26,7 @@ export async function proposal(
   runtime.controls!.setFaults({ proposal: risk });
   const events: AiEvent[] = [];
   const channel = runtime.client.channels.ai((event) => events.push(event));
-  const run = await runtime.client.commands.aiSendMessage(sessionId, "固定测试问题", channel, null);
+  const run = await runtime.client.commands.aiSendMessage(sessionId, "固定测试问题", channel, null, null);
   await vi.advanceTimersByTimeAsync(35);
   const created = events.find((event): event is Extract<AiEvent, { type: "proposalCreated" }> => event.type === "proposalCreated");
   if (!created) throw new Error("Expected fixed mock proposal");

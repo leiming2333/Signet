@@ -1,4 +1,4 @@
-﻿// @vitest-environment node
+// @vitest-environment node
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
@@ -64,9 +64,9 @@ describe("target contract inventory", () => {
     expect(source).not.toContain("__TAURI_INVOKE__");
   });
 
-  it("covers exactly all 39 bindings commands and all 3 events in mock", () => {
+  it("covers exactly all 43 bindings commands and all 3 events in mock", () => {
     const runtime = createMockRuntime();
-    expect(entries("commands")).toHaveLength(39);
+    expect(entries("commands")).toHaveLength(43);
     expect(Object.keys(runtime.client.commands).sort()).toEqual(entries("commands").map((entry) => entry.name).sort());
     expect(Object.keys(runtime.client.events).sort()).toEqual(entries("events").map((entry) => entry.name).sort());
     for (const handler of Object.values(runtime.client.commands)) expect(typeof handler).toBe("function");
@@ -77,7 +77,7 @@ describe("target contract inventory", () => {
     const contract = readFileSync(resolve(root, "contract.md"), "utf8");
     const rows = [...contract.matchAll(/^\| `([a-z_]+)` \| (.*?) \|/gm)]
       .filter((row) => entries("commands").some((entry) => entry.wireName === row[1]));
-    expect(rows).toHaveLength(39);
+    expect(rows).toHaveLength(43);
     for (const entry of entries("commands")) {
       const row = rows.find((value) => value[1] === entry.wireName)!;
       const expected = [...row[2].matchAll(/`([^`]+)`/g)]
@@ -156,6 +156,20 @@ describe("target contract inventory", () => {
     expect(delivered).toEqual(entries("commands").map((entry) => entry.name).sort());
   });
 
+  it("applies the AI ordering guard to the real channel, not only the mock", () => {
+    // A duplicated or out-of-order frame from the real channel would append the
+    // same text twice and a second `runFinished` would close a live run. The
+    // guard existed but was wired only into the mock, so every test passed while
+    // real mode had no protection at all.
+    const real = readFileSync(resolve(root, "src/lib/runtime/real.ts"), "utf8");
+    expect(real).toContain('import { orderedAiReceiver } from "./ai-sequence"');
+    // `ai:` must route through the guard; `upload` / `download` are deliberately
+    // not wrapped because their events carry their own sequence numbers.
+    expect(real).toMatch(/\bai\s*:/);
+    expect(real).toContain("createChannel<AiEvent>(orderedAiReceiver(handler))");
+    expect(real).not.toContain("ai: (handler: (payload: AiEvent) => void) => createChannel<AiEvent>(handler)");
+  });
+
   it("keeps a strict production CSP and a separate dev CSP in tauri.conf.json", () => {
     // Red line #14: `csp: null` blocks release and must never come back.
     const config = JSON.parse(readFileSync(resolve(root, "src-tauri/tauri.conf.json"), "utf8")) as {
@@ -175,5 +189,26 @@ describe("target contract inventory", () => {
     expect(devCsp).not.toBeNull();
     expect(devCsp?.["connect-src"]).toContain("ws://localhost:1420");
     expect(devCsp?.["script-src"]).toContain("unsafe-inline");
+  });
+
+  it("grants the webview only the core permissions it actually uses", () => {
+    // Red line #14: capabilities must stay minimal. `core:default` pulls in
+    // `core:event:allow-emit` / `allow-emit-to` (a compromised webview could
+    // forge `audit-appended` and `session-status`) and
+    // `core:webview:allow-internal-toggle-devtools` (release devtools).
+    const capability = JSON.parse(
+      readFileSync(resolve(root, "src-tauri/capabilities/default.json"), "utf8"),
+    ) as { windows: string[]; permissions: string[] };
+    expect(capability.windows).toEqual(["main"]);
+    expect(capability.permissions).not.toContain("core:default");
+    for (const permission of capability.permissions) {
+      expect(permission).not.toMatch(/^core:webview/);
+      expect(permission).not.toMatch(/^core:window/);
+      expect(permission).not.toMatch(/emit/);
+      expect(permission).not.toMatch(/devtools/i);
+    }
+    // The three event feeds are the only Tauri surface the frontend consumes.
+    expect(capability.permissions).toContain("core:event:allow-listen");
+    expect(capability.permissions).toContain("core:event:allow-unlisten");
   });
 });

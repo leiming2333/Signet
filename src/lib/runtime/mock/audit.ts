@@ -50,7 +50,8 @@ export function createAudit(options: {
         requireStorage();
         assertKnownFields(query, ["hostId", "sessionId", "kind", "outcome", "from", "to", "cursor", "limit"] satisfies Array<keyof AuditQuery>);
         if (!query || typeof query !== "object") throw commandError("invalidArgument");
-        const limit = validateInteger(query.limit ?? 50, 1, 100, "limit");
+        // Matches the Rust side (`audit::store::MAX_LIMIT`) and contract §10.
+        const limit = validateInteger(query.limit ?? 50, 1, 200, "limit");
         for (const field of ["from", "to"] as const) {
           if (query[field] != null && !Number.isFinite(Date.parse(query[field]!))) {
             throw commandError("invalidArgument", false, { field });

@@ -21,7 +21,7 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
-use crate::types::settings::{LlmProvider, LlmTestResult};
+use crate::types::settings::{LlmProviderKind, LlmTestResult};
 
 /// One tool call returned by the model. `arguments` is the raw JSON string the
 /// model produced; the run loop validates it before anything is proposed.
@@ -119,7 +119,7 @@ pub enum ProviderError {
 /// Everything one streaming request needs. Built from settings on every run so a
 /// model change takes effect without restarting the app.
 pub struct LlmRequest {
-    pub provider: LlmProvider,
+    pub provider: LlmProviderKind,
     pub base_url: String,
     pub model: String,
     pub api_key: Option<Zeroizing<String>>,
@@ -161,7 +161,7 @@ pub async fn stream(
         .build()
         .map_err(|_| ProviderError::Unavailable)?;
 
-    let is_openai = request.provider == LlmProvider::OpenaiCompatible;
+    let is_openai = request.provider == LlmProviderKind::OpenaiCompatible;
     let url = if is_openai {
         join(&request.base_url, "chat/completions")
     } else {
@@ -311,7 +311,7 @@ const PROBE_PREVIEW_BYTES: usize = 200;
 /// Nothing is persisted and no tools are offered. The preview is redacted and
 /// capped; the prompt, endpoint and API key never appear in the result.
 pub async fn probe(
-    provider: LlmProvider,
+    provider: LlmProviderKind,
     base_url: &str,
     model: &str,
     api_key: Option<Zeroizing<String>>,
@@ -377,7 +377,7 @@ const MAX_MODEL_LIST_BODY: usize = 256 * 1024;
 /// not understood, which the caller reports as `unavailable` rather than as an
 /// empty catalogue. Only model identifiers leave this function.
 pub async fn list_models(
-    provider: LlmProvider,
+    provider: LlmProviderKind,
     base_url: &str,
     api_key: Option<Zeroizing<String>>,
 ) -> Result<Option<Vec<String>>, ProviderError> {
@@ -390,7 +390,7 @@ pub async fn list_models(
         .build()
         .map_err(|_| ProviderError::Unavailable)?;
 
-    let is_openai = provider == LlmProvider::OpenaiCompatible;
+    let is_openai = provider == LlmProviderKind::OpenaiCompatible;
     let url = if is_openai {
         join(base_url, "models")
     } else {
@@ -797,7 +797,7 @@ mod tests {
         .into_bytes()
     }
 
-    fn request(base_url: &str, provider: LlmProvider) -> LlmRequest {
+    fn request(base_url: &str, provider: LlmProviderKind) -> LlmRequest {
         LlmRequest {
             provider,
             base_url: base_url.to_string(),
@@ -817,10 +817,13 @@ mod tests {
         );
         let (base, server) = serve(http_ok("text/event-stream", body)).await;
         let mut text = String::new();
-        let outcome = stream(&request(&base, LlmProvider::OpenaiCompatible), |delta| {
-            text.push_str(delta);
-            true
-        })
+        let outcome = stream(
+            &request(&base, LlmProviderKind::OpenaiCompatible),
+            |delta| {
+                text.push_str(delta);
+                true
+            },
+        )
         .await;
         server.await.expect("server");
         assert_eq!(outcome.expect("completion").text, "你好");
@@ -836,7 +839,7 @@ mod tests {
         );
         let (base, server) = serve(http_ok("application/x-ndjson", body)).await;
         let mut text = String::new();
-        let outcome = stream(&request(&base, LlmProvider::Ollama), |delta| {
+        let outcome = stream(&request(&base, LlmProviderKind::Ollama), |delta| {
             text.push_str(delta);
             true
         })
@@ -872,7 +875,7 @@ mod tests {
         });
         let body = format!("data: {first}\n\ndata: {second}\n\ndata: [DONE]\n\n");
         let (base, server) = serve(http_ok("text/event-stream", &body)).await;
-        let outcome = stream(&request(&base, LlmProvider::OpenaiCompatible), |_| true).await;
+        let outcome = stream(&request(&base, LlmProviderKind::OpenaiCompatible), |_| true).await;
         server.await.expect("server");
         let completion = outcome.expect("completion");
         assert_eq!(completion.tool_calls.len(), 1);
@@ -891,7 +894,7 @@ mod tests {
             "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true}\n",
         );
         let (base, server) = serve(http_ok("application/x-ndjson", body)).await;
-        let outcome = stream(&request(&base, LlmProvider::Ollama), |_| true).await;
+        let outcome = stream(&request(&base, LlmProviderKind::Ollama), |_| true).await;
         server.await.expect("server");
         let completion = outcome.expect("completion");
         assert_eq!(completion.tool_calls.len(), 1);
@@ -910,7 +913,7 @@ mod tests {
             "{\"error\":{\"message\":\"invalid api key sk-secret\"}}",
         ))
         .await;
-        let outcome = stream(&request(&base, LlmProvider::OpenaiCompatible), |_| true).await;
+        let outcome = stream(&request(&base, LlmProviderKind::OpenaiCompatible), |_| true).await;
         server.await.expect("server");
         assert_eq!(outcome, Err(ProviderError::Auth));
         // The error type carries no body text at all.
@@ -925,7 +928,7 @@ mod tests {
             "{\"error\":\"slow down\"}",
         ))
         .await;
-        let outcome = stream(&request(&base, LlmProvider::OpenaiCompatible), |_| true).await;
+        let outcome = stream(&request(&base, LlmProviderKind::OpenaiCompatible), |_| true).await;
         server.await.expect("server");
         assert_eq!(outcome, Err(ProviderError::RateLimited(Some(7000))));
     }
@@ -938,7 +941,7 @@ mod tests {
             "{\"error\":{\"message\":\"This model's maximum context length is 8192 tokens\"}}",
         ))
         .await;
-        let outcome = stream(&request(&base, LlmProvider::OpenaiCompatible), |_| true).await;
+        let outcome = stream(&request(&base, LlmProviderKind::OpenaiCompatible), |_| true).await;
         server.await.expect("server");
         assert_eq!(outcome, Err(ProviderError::ContextTooLarge));
     }
@@ -952,7 +955,7 @@ mod tests {
         );
         let (base, server) = serve(http_ok("text/event-stream", body)).await;
         let mut seen = 0;
-        let outcome = stream(&request(&base, LlmProvider::OpenaiCompatible), |_| {
+        let outcome = stream(&request(&base, LlmProviderKind::OpenaiCompatible), |_| {
             seen += 1;
             false
         })
@@ -1006,7 +1009,7 @@ mod tests {
         );
         let (base, server) = serve(http_ok("application/x-ndjson", body)).await;
         let result = probe(
-            LlmProvider::Ollama,
+            LlmProviderKind::Ollama,
             &base,
             "test-model",
             Some(Zeroizing::new("test-key".to_string())),
@@ -1034,7 +1037,7 @@ mod tests {
              {{\"message\":{{\"role\":\"assistant\",\"content\":\"tail\"}},\"done\":true}}\n"
         );
         let (base, server) = serve(http_ok("application/x-ndjson", &body)).await;
-        let result = probe(LlmProvider::Ollama, &base, "test-model", None)
+        let result = probe(LlmProviderKind::Ollama, &base, "test-model", None)
             .await
             .expect("probe");
         let _ = server.await;
@@ -1048,7 +1051,7 @@ mod tests {
     async fn probe_maps_provider_auth_failure() {
         let (base, server) = serve(http_status("401 Unauthorized", None, "{}")).await;
         let outcome = probe(
-            LlmProvider::OpenaiCompatible,
+            LlmProviderKind::OpenaiCompatible,
             &base,
             "test-model",
             Some(Zeroizing::new("test-key".to_string())),
@@ -1065,7 +1068,7 @@ mod tests {
         let body = r#"{"data":[{"id":"gpt-4o-mini","object":"model"},{"id":"gpt-4o"}]}"#;
         let (base, server) = serve(http_ok("application/json", body)).await;
         let models = list_models(
-            LlmProvider::OpenaiCompatible,
+            LlmProviderKind::OpenaiCompatible,
             &base,
             Some(Zeroizing::new("test-key".to_string())),
         )
@@ -1083,7 +1086,7 @@ mod tests {
     async fn ollama_model_names_are_read_from_models() {
         let body = r#"{"models":[{"name":"qwen2.5-coder:7b"}]}"#;
         let (base, server) = serve(http_ok("application/json", body)).await;
-        let models = list_models(LlmProvider::Ollama, &base, None)
+        let models = list_models(LlmProviderKind::Ollama, &base, None)
             .await
             .expect("list")
             .expect("shape");
@@ -1094,7 +1097,7 @@ mod tests {
     #[tokio::test]
     async fn an_empty_list_is_a_real_answer_but_a_bad_shape_is_not() {
         let (base, server) = serve(http_ok("application/json", r#"{"models":[]}"#)).await;
-        let models = list_models(LlmProvider::Ollama, &base, None)
+        let models = list_models(LlmProviderKind::Ollama, &base, None)
             .await
             .expect("list");
         server.await.expect("server");
@@ -1102,7 +1105,7 @@ mod tests {
 
         // Entries present but no usable identifier: not an empty catalogue.
         let (base, server) = serve(http_ok("application/json", r#"{"models":[{"x":1}]}"#)).await;
-        let models = list_models(LlmProvider::Ollama, &base, None)
+        let models = list_models(LlmProviderKind::Ollama, &base, None)
             .await
             .expect("list");
         server.await.expect("server");
@@ -1115,7 +1118,12 @@ mod tests {
         // request never reaches a socket, so no server is started here: awaiting a
         // canned listener would block forever, which is exactly what a past
         // version of this test did.
-        let outcome = list_models(LlmProvider::OpenaiCompatible, "http://127.0.0.1:1", None).await;
+        let outcome = list_models(
+            LlmProviderKind::OpenaiCompatible,
+            "http://127.0.0.1:1",
+            None,
+        )
+        .await;
         assert_eq!(outcome.err(), Some(ProviderError::Auth));
     }
 
@@ -1123,7 +1131,7 @@ mod tests {
     async fn model_discovery_classifies_http_errors() {
         let (base, server) = serve(http_status("401 Unauthorized", None, "{}")).await;
         let outcome = list_models(
-            LlmProvider::OpenaiCompatible,
+            LlmProviderKind::OpenaiCompatible,
             &base,
             Some(Zeroizing::new("test-key".to_string())),
         )

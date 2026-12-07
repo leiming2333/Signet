@@ -10,7 +10,7 @@
 Tauri 2 + Rust + React 19 的桌面 SSH 工作区。当前仓库已打通真实后端主流程：
 
 - 前端已有应用外壳、主机页、连接后工作区（真实终端 + AI 对话 + 工具提议 + 审批 + 审计 + 文件传输）、审计页与设置页，mock 与 real 均可用
-- Rust 侧 39 个契约命令全部交付：SQLite 主机存储、russh 传输层、PTY 背压、HMAC 审计链、断线检测/重连、设置与钥匙串、LLM 流式对话、多轮工具调用、审批状态机、Rust 原生确认、模型连通性自检与 SFTP 上传/浏览/下载
+- Rust 侧 43 个契约命令全部交付：SQLite 主机存储、russh 传输层、PTY 背压、HMAC 审计链、断线检测/重连、多供应商设置与钥匙串、LLM 流式对话、多轮工具调用、审批状态机、Rust 原生确认、模型连通性自检与 SFTP 上传/浏览/下载
 - AI 只能提议，不能直接执行：每个工具调用都由 Rust 生成提议，经人工审批与系统确认框，再由后端复算、执行并写审计；前端没有执行路径
 
 页面包括 **应用外壳 + 主机元数据页**、**Runtime / Mock 基础模块 + 审批子模块**（独立入口 `/runtime.html`）、**连接后工作区**（主机页点「连接」进入）与**审计页**（只读、哈希链校验）。主机页只管理名称、地址、端口和认证方式，不收集密码、私钥内容或口令。真实模式下主机数据与审计链落盘到本地 SQLite，连接工作区可完成凭据输入（默认仅本次，可保存到系统钥匙串）、未知主机指纹确认、真实 SSH 会话、真实交互终端、SFTP 目录浏览 / 上传 / 下载与 AI 工具提议的逐项审批；传输断开后进入断线态，可手动重连（密钥变化会被硬拒绝，旧提议与范围授权同时作废）。
@@ -106,11 +106,11 @@ $env:VITE_BACKEND_MODE = "real"
 pnpm dev
 ```
 
-当前 real 模式 39 个契约命令**全部交付**（`REAL_CONTRACT_READY = true`），数据真实写入 `%APPDATA%\com.signet.app\signet.db`（主机元数据、`known_hosts`、`audit_entries` 与 `settings` 表）与同目录的 `audit.head` 锚点，不会自动降级到 mock。连接工作区需要输入密码 / 私钥口令（默认只保留在本次进程内，可勾选保存到系统钥匙串），未知主机要核对指纹后才会信任，终端输出是真实 PTY 字节。传输断开后进入断线态并可手动重连，旧提议与范围授权同时作废。审计页显示真实的 connection / proposal / approval / execution 记录并可校验哈希链。
+当前 real 模式 43 个契约命令**全部交付**（`REAL_CONTRACT_READY = true`），数据真实写入 `%APPDATA%\com.signet.app\signet.db`（主机元数据、`known_hosts`、`audit_entries`、`llm_providers` / `llm_provider_models` 与 `settings` 表）与同目录的 `audit.head` 锚点，不会自动降级到 mock。连接工作区需要输入密码 / 私钥口令（默认只保留在本次进程内，可勾选保存到系统钥匙串），未知主机要核对指纹后才会信任，终端输出是真实 PTY 字节。传输断开后进入断线态并可手动重连，旧提议与范围授权同时作废。审计页显示真实的 connection / proposal / approval / execution 记录并可校验哈希链。
 
-设置页的模型配置真实落盘，API Key 只写系统钥匙串、只回读「已配置/未配置」。保存后可点「测试连接」发一次最小自检请求，页面显示往返耗时与脱敏预览，不写对话或审计；也可点「从提供方获取模型列表」查询真实可用模型，失败时仍可手填。页面还显示只读的策略版本与审计主密钥状态。
+设置页管理多个模型供应商（最多 20 个）：每个供应商有自己的名称、协议、Base URL、API Key 和模型清单。API Key 只写该供应商的系统钥匙串账户、只回读「已配置/未配置」，并与保存时的 Base URL 绑定——改地址或协议后必须重新提交。模型清单可手动增删，也可「从提供方获取模型列表」后逐个或全部导入；只有清单中的模型能被发送或自检。保存后可对单个模型点「测试」发一次最小自检请求，页面显示往返耗时与脱敏预览，不写对话或审计。页面还显示只读的策略版本与审计主密钥状态。
 
-配置好模型后 AI 面板可流式对话并支持「停止」。对话面板的模型选择只作用于本会话，需要长期生效时用「设为默认」。模型可以发起工具调用，但每个调用都先变成审批卡片上的提议；点击批准后会弹出 **Rust 原生系统确认框**，确认后才由后端在独立 exec channel 上执行，并把脱敏结果回填给模型。高危与严重命令不提供「本对话同类」按钮；批准路径的审计写入失败时不会执行。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
+配置好模型后 AI 面板可流式对话并支持「停止」。对话面板的模型选择器只列出已保存的「供应商 × 模型」组合，选择只作用于本会话，需要长期生效时用「设为默认」。模型可以发起工具调用，但每个调用都先变成审批卡片上的提议；点击批准后会弹出 **Rust 原生系统确认框**，确认后才由后端在独立 exec channel 上执行，并把脱敏结果回填给模型。高危与严重命令不提供「本对话同类」按钮；批准路径的审计写入失败时不会执行。结束后用 `Remove-Item Env:VITE_BACKEND_MODE` 清除配置。故障开关只在开发构建出现。
 
 前端验证：
 
@@ -133,7 +133,7 @@ Rust 侧检查（在 `src-tauri/` 下，`AWS_LC_SYS_PREBUILT_NASM=1` 由 `.cargo
 ```bash
 cd src-tauri
 cargo check
-cargo test --lib     # 260 项单元测试
+cargo test --lib     # 291 项单元测试
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo run --bin export_bindings   # 重新生成 src/bindings.ts
@@ -158,7 +158,7 @@ src/
   pages/
     HostsPage.tsx         主机元数据页
     PlaceholderPage.tsx   未实现页面的明确占位
-    SettingsPage.tsx      模型提供方 / Base URL / 模型 / API Key
+    SettingsPage.tsx      多供应商 / 模型清单 / API Key / 默认模型
     audit/                审计列表、详情与哈希链校验
     runtime/              独立验证入口、审批容器与模拟确认容器
     workspace/            连接后工作区（终端 + AI + 审批 + 审计）
@@ -170,21 +170,21 @@ src/
     redaction.ts          展示层兜底脱敏
     runtime/              BackendClient、real 适配层（按能力开放）、事件适配
     runtime/mock/         非持久化场景、流控、确认、审计演示
-    settings/             模型预设
+    settings/             供应商模板（仅填表，不联网）
   test/                   前端测试辅助
 src-tauri/
   build.rs                tauri-build + 为测试目标补 Common Controls 清单
   src/lib.rs              Tauri builder、specta 装配、bindings 导出、AppState
   src/error.rs            45 码闭集 CommandError
   src/types/              契约类型（hosts/sessions/terminal/ai/approval/audit/settings/transfer）
-  src/commands.rs         39 个契约命令的接线与校验
+  src/commands.rs         43 个契约命令的接线与校验
   src/bin/export_bindings.rs  绑定生成入口
   src/ssh/                russh 传输层、主机密钥挑战、会话注册表、PTY、exec channel 与 SFTP 上传 / 浏览 / 下载
   src/ai/                 LLM 流式客户端（Ollama NDJSON / OpenAI SSE）、对话与工具 run 循环
   src/policy/             策略引擎：分词、能力标签、风险等级、allowedDecisions、命令哈希
   src/approval/           审批状态机、范围授权、rfd 原生确认
-  src/settings/           LLM 配置校验与持久化（API Key 只进钥匙串）
-  src/storage/            hosts / known_hosts / audit_entries / settings 表与 schema 迁移
+  src/settings/           LLM 配置校验、供应商与模型清单解析（API Key 只进钥匙串）
+  src/storage/            hosts / known_hosts / audit_entries / llm_providers / settings 表与 schema 迁移
   src/audit/              审计链：密钥派生、规范化 JSON、脱敏、存储与校验
   src/credentials/        主机凭据：内存（Zeroizing）或系统钥匙串，不回读秘密
   src/migration.rs        从 com.sshai.app 到 com.signet.app 的一次性数据与钥匙串迁移
@@ -206,6 +206,7 @@ src-tauri/
 - **不会覆盖。** 新数据库已存在时迁移直接跳过，所以每次启动都安全；也不会覆盖新服务名下已有的钥匙串条目。
 - **数据库迁移失败会中止启动**，不会在空库上继续（那看起来就像数据丢了）。钥匙串迁移失败只记录并继续，审计随之失败关闭。
 - **审计链需要那把旧主密钥**。迁移会把 `audit-master-v1` 复制到新服务名；如果钥匙串复制失败，已有审计记录将无法校验，设置页会显示审计密钥不可用。
+- **升级后 API Key 需要重新提交一次**：v1.9 起 API Key 与保存时的 `baseUrl` 绑定，旧数据库里没有这条绑定记录，所以即使 Key 已随迁移进入新钥匙串，设置页仍显示「未配置」。重新提交一次即可恢复，旧 Key 不会被删除。
 - 以下常量**故意保留 `sshai` 前缀**，改名不得触碰，否则存量审计链立即失效：HKDF `info`、哈希链域分隔符、锚点 HMAC 域分隔符、`POLICY_VERSION`。它们是磁盘格式的一部分，不是品牌。
 
 ### 安装包断裂（0.2.0）
@@ -250,7 +251,7 @@ Get-Content "$env:LOCALAPPDATA\com.signet.app\startup.log" -Tail 20
 
 ## 已知边界
 
-- Rust 侧命令面 39 个全部注册并交付：主机存储、SSH 会话、PTY、SFTP 上传/浏览/下载、审计链、设置、AI 文本对话、工具调用、审批与原生确认、模型自检都是真实实现。`REAL_CONTRACT_READY = true`，`DELIVERED_COMMANDS` 与 bindings 命令清单由契约测试锁定一致。
+- Rust 侧命令面 43 个全部注册并交付：主机存储、SSH 会话、PTY、SFTP 上传/浏览/下载、审计链、多供应商与模型清单、AI 文本对话、工具调用、审批与原生确认、模型自检都是真实实现。`REAL_CONTRACT_READY = true`，`DELIVERED_COMMANDS` 与 bindings 命令清单由契约测试锁定一致。
 - 主应用的主机页在 real 模式可用（真实落盘）：已连接主机可在卡片上「断开」（走 `session_close`），会话关闭后回到未连接状态，不在主机页自动重连；主机列表支持按名称 / 地址 / 用户名本地过滤，连接状态随 `session-status` 实时更新。连接工作区在 real 模式可建立真实 SSH 会话与真实终端（原始字节直通 xterm，1 MiB 背压窗口）。含换行或超过 4 KiB 的粘贴会先要求确认，确认前不写入 PTY。远端 EOF、ack 超时或 detach 后终端关闭并禁用输入，不自动重连。旧原型文件（`AppPrototype.tsx` / `lib/api.ts` / `ConnectPanel.tsx` / 旧 `TerminalView.tsx`）已删除，裸 `invoke` 扫描没有豁免项。
 - AI 工具调用链路：模型在流式回复里发起工具调用 → 后端策略引擎评估风险与能力标签并生成提议（高危/严重命令不提供范围授权）→ 审批卡片只渲染后端返回的 `allowedDecisions` → 批准后弹 Rust 原生系统确认框（同一时间只允许一个，取消即拒绝）→ 执行前复算提议状态、命令哈希、策略、会话代际与 120 秒窗口 → 独立 exec channel 执行（60 秒超时、64 KiB 输出上限）→ 脱敏结果回填模型。提议、审批、执行启动的审计写入失败都会失败关闭；执行结束审计是 best effort。增量按 30 ms / 2 KiB 合并并脱敏，取消后不写入 assistant 消息。
 - 密码与私钥口令默认只保存在内存中；用户显式勾选「保存到系统钥匙串」后才写入操作系统凭据管理器，可通过主机卡片的「清除凭据」、`hosts_credentials_clear` 或删除主机清除。私钥内容永不进入 webview，只传路径与口令。认证失败或钥匙串读取失败时凭据对话框保持打开，可直接覆盖旧值；钥匙串读写失败按 `credentialStoreUnavailable` 失败关闭，不会静默降级并声称已保存。
@@ -262,7 +263,7 @@ Get-Content "$env:LOCALAPPDATA\com.signet.app\startup.log" -Tail 20
 
 ### Runtime 模块的安全与交付限制
 
-- Mock 覆盖 39 个 command、3 个事件；不会 SSH、调用 LLM、执行输入或写 storage。秘密参数只检验并丢弃，仅保留配置布尔值。
+- Mock 覆盖 43 个 command、3 个事件；不会 SSH、调用 LLM、执行输入或写 storage。秘密参数只检验并丢弃，仅保留配置布尔值。
 - 审批卡片只渲染后端返回的 `allowedDecisions`；本地不按风险等级增删决策。高危样例只有“仅本次”和“拒绝”，卡片结果只读，不缓存批准用于后续执行。
 - 授权必须等待独立“模拟系统确认”；Esc、取消、卸载都失败关闭，过期和重连使旧请求失效。验证入口不会在生成提议后自动调用审批。
 - 模拟确认是 webview UI，不是真实安全边界。生产拦截、策略复算、命令哈希和原生确认必须由 Rust 实现；UI 被绕过不能依赖本模块保护服务器。

@@ -6,7 +6,35 @@ This file records notable changes to Signet. The format follows [Keep a Changelo
 
 > The repository currently has a single version line, `0.2.0`, and no release tag yet. `0.1.x` is **SSHAI** before the rename, with identifier `com.sshai.app`.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-07
+
+### Added
+
+- **Multiple providers and model lists (contract v2.0, breaking)**: the settings page stores up to 20 model providers, each with its own name, protocol, base URL, API key and model list, plus one default provider + model selection. Models can be added and removed by hand, or discovered from the provider and imported one by one or all at once; only saved models can be sent or self-tested.
+- Six new commands — `settings_create_provider` / `settings_update_provider` / `settings_delete_provider` / `settings_set_provider_api_key` / `settings_clear_provider_api_key` / `settings_update_provider_models` — replace `settings_set_api_key` / `settings_clear_api_key`. `AppSettings.llm` becomes `LlmSettings` (`providers` / `defaultProviderId` / `defaultModel`), and `ai_send_message`, `settings_test_llm` and `settings_list_models` gain `providerId`. The command count goes from 39 to 43.
+- Database schema v4 adds `llm_providers` and `llm_provider_models`; the v3 single configuration migrates one-time into one provider plus a single-model list, and the old keychain account `llm-api-key-v1` keeps serving the migrated provider. The schema bump and the data move share one transaction, so a failure keeps the v3 version and rows for a retry; on a v4 database the old key is only copied while some provider still references that account, and after the migrated provider is deleted the next startup no longer copies it back.
+- Every provider's API key uses its own keychain account and is bound to the `baseUrl` it was saved for; changing the protocol or address shows "not configured" and requires submitting it again. Deleting a provider also deletes its model list and keychain entry.
+- The settings page adds provider templates (Ollama / OpenAI / DeepSeek / OpenRouter / custom), model-list editing, discovery import, per-model self-test and default-model selection; the workspace model picker now lists saved models grouped by provider, applies a choice to this session only, and writes settings only through "Set as default".
+- `src/lib/settings/provider-templates.ts` replaces `model-presets.ts`; the mock mirrors providers, model lists, endpoint binding and discovery rules.
+
+### Fixed
+
+- **API key bound to its endpoint (v1.9)**: editing `baseUrl` no longer sends the stored key to the new host. Saving a key records the then-current endpoint, a `baseUrl` change clears the binding, and `apiKeyConfigured` requires both "the keychain has a key" and "the endpoint matches", so the user must submit it again.
+- **Capability narrowed to the minimum set**: `core:default` brought `core:event:allow-emit` / `allow-emit-to` and `core:webview:allow-internal-toggle-devtools`; only `core:event:allow-listen` / `allow-unlisten` remain, pinned by a contract test.
+- **AI ordering guard wired into the real channel**: dedupe, dropping out-of-order frames and the single `runFinished` only applied to the mock; real used a bare channel, so duplicate frames appended text twice and a second `runFinished` closed a live run.
+- **Event listeners filter by the current session**: `session-status` / `terminal-closed` never compared `sessionId`, so another session disconnecting wiped the current workspace.
+- **Leaving the workspace no longer strands a session or a run**: unmount cancels an in-flight run and releases the channel; the connect screen's "back to hosts" goes through the same exit path and no longer skips `session_close`.
+- **Policy missed command substitution**: `$(...)` / backticks inside double quotes, `>(cmd)` / `< <(cmd)` process substitution were treated as plain text, so `echo "$(rm -rf /home/user)"` was scored low risk and offered a "same kind in this conversation" grant. These constructs now fail closed to `high` with no scope.
+- **Redirection targets took part in neither risk nor the scope key**: `echo ok > ~/.ssh/authorized_keys` and `cp evil ~/.bashrc` were "medium + scope-eligible", and the scope key came from the command name alone, so one grant approved for `/tmp` could be reused for writing login credentials. Persistence paths (`~/.ssh`, shell startup files, crontab spool, systemd/autostart, `/root`, `~/.config`, `~/.local/bin`) are now always `high` and not scope-eligible, and `targetFamily` is derived from the write destination.
+- **`2>&1` was scored as a file write**: `ls -l 2>&1` picked up `WriteFile` and moved to medium risk; descriptor duplication and closing no longer count as writes.
+- **The audit anchor could be rolled back by the next append**: `append` overwrote `audit.head` unconditionally, so after a tail deletion a single normal write rewound the anchor to a smaller `seq`, `verify` went back to `valid: true`, and the evidence vanished for good. `append` now compares against the anchor first and returns `AuditError::Truncated` — refusing the write — when the anchor is ahead or the ledger is non-empty without one; `reconcile_head` no longer rebuilds a missing anchor over stored rows.
+- **Startup log silently disabled**: `startup_log_path` returned `None` when `LOCALAPPDATA` was empty, disabling the startup log and panic hook (exactly the case that code exists to cover) and panicking the corresponding test in environments without that variable. It now falls back to `%USERPROFILE%\AppData\Local`; macOS / Linux likewise ignore empty values.
+
+### Other
+
+- `tsconfig.node.json` is wired into the build through `references`, so `vite.config.ts` is type-checked for the first time (output goes to `node_modules/.tmp`, not the source tree)
+- The contract's two contradictory audit pagination limits are unified at 1–200, and the mock's cap moved from 100 to 200
+- The settings page's API key `maxLength` went from 8192 to 4096 to match the backend
 
 ### Pending
 

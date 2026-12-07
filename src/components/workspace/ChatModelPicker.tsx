@@ -1,69 +1,73 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
-import type { LlmModelCatalog, LlmProvider } from "../../bindings";
-import { PROVIDER_PROFILES } from "../../lib/settings/model-presets";
+import type { LlmProvider } from "../../bindings";
 
 type Props = {
   /** `null` while the saved settings are unknown or could not be read. */
-  llm: { provider: LlmProvider; model: string; apiKeyConfigured: boolean } | null;
-  /** Model the next run will use: per-session override, else the saved default. */
+  llm: {
+    providers: LlmProvider[];
+    defaultProviderId: string | null;
+    defaultModel: string;
+  } | null;
+  /** Provider the next run will use: per-session choice, else the saved default. */
+  activeProviderId: string | null;
+  /** Model the next run will use. */
   activeModel: string;
-  /** True when `activeModel` differs from the saved default. */
+  /** True when the active pair differs from the saved default. */
   overridden: boolean;
-  /** Advertised models, or `null` when discovery was unavailable. */
-  catalog: LlmModelCatalog | null;
   /** True while a run streams or the session is busy: no switching mid-run. */
   disabled: boolean;
-  /** True while a model save is in flight. */
+  /** True while a default save is in flight. */
   busy: boolean;
-  /** True while the catalogue is being fetched. */
-  catalogBusy: boolean;
-  onChoose: (model: string) => void;
-  onSaveAsDefault: (model: string) => void;
-  onRefreshCatalog: () => void;
+  onChoose: (providerId: string, model: string) => void;
+  onSaveAsDefault: () => void;
 };
 
+type Pair = {
+  providerId: string;
+  providerLabel: string;
+  model: string;
+  isDefault: boolean;
+};
+
+/** Stable, collision-free value for one `<option>`. */
+function pairKey(providerId: string, model: string): string {
+  return JSON.stringify([providerId, model]);
+}
+
 /**
- * Model selector for the AI pane.
+ * Provider + model selector for the AI pane.
  *
  * Two distinct operations, deliberately kept apart:
- * - choosing a model applies it to **this session only** and persists nothing;
+ * - choosing a pair applies it to **this session only** and persists nothing;
  * - "save as default" promotes it through `settings_update_llm`.
  *
- * The contract has no way to list every conceivable model, so the options are
- * the provider's advertised names when discovery succeeded plus whatever is
- * already saved. When discovery fails the control falls back to free-text entry
- * instead of pretending the provider has no models.
+ * Every option comes from a provider's **saved model list** (contract v2.0).
+ * There is no free-text entry and no refresh here: a name the settings page has
+ * not saved is not runnable, and inventing one in the chat pane would only fail
+ * at send time. Models are managed in settings.
  *
- * The control is disabled while a run streams: the backend pins the model when a
- * message is sent, so switching mid-run would misreport which model is answering.
+ * The control is disabled while a run streams: the backend pins the pair when a
+ * message is sent, so switching mid-run would misreport which model is
+ * answering.
  */
 export default function ChatModelPicker({
   llm,
+  activeProviderId,
   activeModel,
   overridden,
-  catalog,
   disabled,
   busy,
-  catalogBusy,
   onChoose,
   onSaveAsDefault,
-  onRefreshCatalog,
 }: Props) {
-  /*
-    Free text is committed on blur/Enter, never per keystroke. Committing on every
-    change would round-trip through `activeModel` on each character: clearing the
-    field would instantly snap back to the saved default, making the input
-    impossible to edit.
+  const [pending, setPending] = useState<string | null>(null);
+  const pairs = useMemo(() => buildPairs(llm), [llm]);
 
-    These hooks run before the `llm === null` early return on purpose: a hook
-    after a conditional return changes the hook order between renders.
-  */
-  const [draft, setDraft] = useState(activeModel);
-  const [editing, setEditing] = useState(false);
+  // A failed save can leave a pending option selected; the real value wins.
   useEffect(() => {
-    if (!editing) setDraft(activeModel);
-  }, [activeModel, editing]);
+    setPending(null);
+  }, [activeProviderId, activeModel]);
 
   if (!llm) {
     return (
@@ -73,71 +77,83 @@ export default function ChatModelPicker({
     );
   }
 
-  const blocked = disabled || busy;
-  const providerLabel = PROVIDER_PROFILES[llm.provider].label;
-  // Discovery is authoritative when it succeeds; otherwise keep free text.
-  const options = catalogueOptions(catalog, llm.model, activeModel);
-  const needsKey = llm.provider === "openaiCompatible" && !llm.apiKeyConfigured;
+  if (llm.providers.length === 0) {
+    return (
+      <span className="chat-model chat-model-muted" role="status">
+        未配置模型 · 前往设置添加供应商
+      </span>
+    );
+  }
 
-  const commitDraft = () => {
-    setEditing(false);
-    const trimmed = draft.trim();
-    if (trimmed !== activeModel) onChoose(trimmed);
+  const blocked = disabled || busy;
+  const activeProvider =
+    llm.providers.find((provider) => provider.providerId === activeProviderId) ?? null;
+  const needsKey =
+    activeProvider?.kind === "openaiCompatible" && !activeProvider.apiKeyConfigured;
+  const activeKey =
+    activeProviderId && activeModel ? pairKey(activeProviderId, activeModel) : "";
+  const selected = pending ?? activeKey;
+
+  const options = llm.providers
+    .filter((provider) => provider.models.length > 0)
+    .map((provider) => ({
+      provider,
+      models: provider.models,
+    }));
+
+  const handleChange = (value: string) => {
+    if (!value) return;
+    let pair: [string, string];
+    try {
+      pair = JSON.parse(value) as [string, string];
+    } catch {
+      return;
+    }
+    if (!Array.isArray(pair) || pair.length !== 2) return;
+    setPending(value);
+    onChoose(pair[0], pair[1]);
   };
 
   return (
     <span className="chat-model">
       <label className="chat-model-field">
         <span className="chat-model-label">模型</span>
-        {options ? (
-          <select
-            aria-label="对话模型"
-            value={activeModel}
-            disabled={blocked}
-            onChange={(event) => onChoose(event.target.value)}
-          >
-            {!activeModel && <option value="">未配置模型</option>}
-            {options.map((model) => (
-              <option key={model} value={model}>
-                {model}
-                {model === llm.model ? "（默认）" : ""}
-              </option>
-            ))}
-            {activeModel && !options.includes(activeModel) && (
-              <option value={activeModel}>{activeModel}（本会话）</option>
-            )}
-          </select>
-        ) : (
-          /*
-            Free text is the fallback, not a convenience: without a catalogue the
-            UI has no honest list to offer, and a fixed dropdown would forbid
-            valid model names. The backend validates on send.
-          */
-          <input
-            aria-label="对话模型"
-            type="text"
-            className="chat-model-input"
-            value={draft}
-            maxLength={128}
-            disabled={blocked}
-            placeholder="输入模型名"
-            onChange={(event) => {
-              setEditing(true);
-              setDraft(event.target.value);
-            }}
-            onBlur={commitDraft}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.preventDefault();
-                commitDraft();
+        <select
+          aria-label="对话模型"
+          value={selected}
+          disabled={blocked || pairs.length === 0}
+          onChange={(event) => handleChange(event.target.value)}
+        >
+          {pairs.length === 0 && (
+            <option value="">没有已保存的模型（前往设置添加）</option>
+          )}
+          {!activeKey && pairs.length > 0 && <option value="">未选择模型</option>}
+          {options.map(({ provider, models }) => (
+            <optgroup
+              key={provider.providerId}
+              label={
+                provider.kind === "openaiCompatible" && !provider.apiKeyConfigured
+                  ? `${provider.label}（缺 API Key）`
+                  : provider.label
               }
-              if (event.key === "Escape") {
-                setEditing(false);
-                setDraft(activeModel);
-              }
-            }}
-          />
-        )}
+            >
+              {models.map((model) => (
+                <option
+                  key={pairKey(provider.providerId, model)}
+                  value={pairKey(provider.providerId, model)}
+                >
+                  {model}
+                  {isDefaultPair(llm, provider.providerId, model) ? "（默认）" : ""}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+          {activeKey &&
+            !pairs.some(
+              (pair) =>
+                pair.providerId === activeProviderId && pair.model === activeModel,
+            ) && <option value={activeKey}>{activeModel}（已失效）</option>}
+        </select>
       </label>
 
       {overridden && (
@@ -145,9 +161,9 @@ export default function ChatModelPicker({
           <button
             type="button"
             className="ghost-button small chat-model-save"
-            disabled={blocked || !activeModel.trim()}
-            onClick={() => onSaveAsDefault(activeModel)}
-            title="把本会话的模型写回设置，作为以后所有对话的默认值"
+            disabled={blocked || !activeProviderId || !activeModel}
+            onClick={onSaveAsDefault}
+            title="把本会话的供应商与模型写回设置，作为以后所有对话的默认值"
           >
             {busy ? "保存中…" : "设为默认"}
           </button>
@@ -157,48 +173,38 @@ export default function ChatModelPicker({
         </>
       )}
 
-      <span className="chat-model-provider">{providerLabel}</span>
+      <span className="chat-model-provider">
+        {activeProvider?.label ?? "未选择供应商"}
+      </span>
       {needsKey && (
-        <span className="chat-model-warning" role="note" title="OpenAI 兼容端点需要 API Key">
+        <span
+          className="chat-model-warning"
+          role="note"
+          title="该 OpenAI 兼容供应商尚未配置 API Key"
+        >
           缺 API Key
-        </span>
-      )}
-      <button
-        type="button"
-        className="ghost-button small chat-model-refresh"
-        disabled={blocked || catalogBusy}
-        onClick={onRefreshCatalog}
-        title="向提供方查询可用模型列表"
-      >
-        {catalogBusy ? "查询中…" : "刷新列表"}
-      </button>
-      {catalog === null && !catalogBusy && (
-        <span className="chat-model-note" role="note">
-          列表不可用，可直接输入
         </span>
       )}
     </span>
   );
 }
 
-/**
- * Builds the select options, or `null` when a select would be dishonest.
- *
- * A catalogue with models is authoritative. An empty catalogue marks the one
- * case where free text is required: the provider listed nothing, so any choice
- * must be typed.
- */
-function catalogueOptions(
-  catalog: LlmModelCatalog | null,
-  savedModel: string,
-  activeModel: string,
-): string[] | null {
-  if (!catalog || catalog.models.length === 0) return null;
-  const values = new Set(catalog.models);
-  // Keep the saved default and the current override selectable even when the
-  // provider stopped advertising them: the user must be able to see and undo
-  // what is actually configured.
-  if (savedModel) values.add(savedModel);
-  if (activeModel) values.add(activeModel);
-  return [...values].sort();
+function isDefaultPair(
+  llm: NonNullable<Props["llm"]>,
+  providerId: string,
+  model: string,
+): boolean {
+  return llm.defaultProviderId === providerId && llm.defaultModel === model;
+}
+
+function buildPairs(llm: Props["llm"]): Pair[] {
+  if (!llm) return [];
+  return llm.providers.flatMap((provider) =>
+    provider.models.map((model) => ({
+      providerId: provider.providerId,
+      providerLabel: provider.label,
+      model,
+      isDefault: isDefaultPair(llm, provider.providerId, model),
+    })),
+  );
 }

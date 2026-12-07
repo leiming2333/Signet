@@ -112,12 +112,42 @@ fn normalize_input(input: &HostInput) -> Result<HostInput, StorageError> {
         return Err(StorageError::InvalidField("port"));
     }
 
+    // Control characters (including newlines) must never reach storage. Beyond
+    // being unrenderable, a newline in `host` would let the best-effort
+    // `~/.ssh/known_hosts` mirror write an extra, attacker-shaped line into a
+    // file other tools trust. The mock already rejected these; leaving the real
+    // side laxer meant a value could pass tests and still be stored.
+    if [label, host, username]
+        .iter()
+        .any(|value| value.chars().any(char::is_control))
+    {
+        let field = if label.chars().any(char::is_control) {
+            "label"
+        } else if host.chars().any(char::is_control) {
+            "host"
+        } else {
+            "username"
+        };
+        return Err(StorageError::InvalidField(field));
+    }
+
+    // A host name is a name, not a URL: whitespace, path separators, userinfo
+    // and `#` all mean the connection layer would reinterpret it.
+    if host.chars().any(|character| {
+        character.is_whitespace() || matches!(character, '/' | '@' | '?' | '#' | '<' | '>' | '\\')
+    }) {
+        return Err(StorageError::InvalidField("host"));
+    }
+
     // A password host has no key path; a private key host must have one.
     let key_path = match input.auth_kind {
         AuthKind::Password => None,
         AuthKind::PrivateKey => {
             let path = input.key_path.as_deref().map(str::trim).unwrap_or("");
             if path.is_empty() {
+                return Err(StorageError::InvalidField("keyPath"));
+            }
+            if path.chars().any(char::is_control) {
                 return Err(StorageError::InvalidField("keyPath"));
             }
             Some(path.to_string())
@@ -418,6 +448,72 @@ mod tests {
             create(&connection, &input).unwrap_err(),
             StorageError::InvalidField("username")
         );
+    }
+
+    /// Control characters must never reach storage. A newline in `host` would
+    /// otherwise let the `~/.ssh/known_hosts` mirror write an extra forged line
+    /// into a file OpenSSH trusts.
+    #[test]
+    fn control_characters_are_rejected_in_every_text_field() {
+        let connection = open_in_memory().unwrap();
+
+        let mut input = sample("ok", "host.example");
+        input.host = "good.example\nevil.example ssh-ed25519 AAAA".to_string();
+        assert_eq!(
+            create(&connection, &input).unwrap_err(),
+            StorageError::InvalidField("host")
+        );
+
+        let mut input = sample("ok", "host.example");
+        input.label = "line\nbreak".to_string();
+        assert_eq!(
+            create(&connection, &input).unwrap_err(),
+            StorageError::InvalidField("label")
+        );
+
+        let mut input = sample("ok", "host.example");
+        input.username = "user\u{7}".to_string();
+        assert_eq!(
+            create(&connection, &input).unwrap_err(),
+            StorageError::InvalidField("username")
+        );
+
+        let mut input = sample("key-host", "key.example");
+        input.key_path = Some("/home/u/.ssh/id\n_rsa".to_string());
+        assert_eq!(
+            create(&connection, &input).unwrap_err(),
+            StorageError::InvalidField("keyPath")
+        );
+    }
+
+    /// A host is a name, not a URL. Shape characters that the connection layer
+    /// would reinterpret are rejected, matching what the mock has always done.
+    #[test]
+    fn host_shape_is_rejected_the_same_way_the_mock_does() {
+        let connection = open_in_memory().unwrap();
+        for host in [
+            "user@host.example",
+            "https://host.example",
+            "host.example/path",
+            "host?q=1",
+            "host#frag",
+            "host example",
+        ] {
+            let input = sample("ok", host);
+            assert_eq!(
+                create(&connection, &input).unwrap_err(),
+                StorageError::InvalidField("host"),
+                "{host} must be rejected"
+            );
+        }
+        // Ordinary names, absolute paths and IPv4/IPv6 literals still work.
+        for host in ["host.example", "10.0.0.1", "::1", "[::1]"] {
+            let input = sample(host, host);
+            assert!(
+                create(&connection, &input).is_ok(),
+                "{host} must be accepted"
+            );
+        }
     }
 
     #[test]

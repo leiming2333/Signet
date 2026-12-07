@@ -269,11 +269,22 @@ impl CredentialStore {
 /// parked in memory even if the IPC layer is bypassed.
 const MAX_SECRET_CHARS: usize = 4096;
 
-/// LLM API key entry in the OS keychain (`contract.md` §5.5).
+/// LLM API keys in the OS keychain (`contract.md` §5.5, v2.0).
 ///
-/// The key is never returned to the webview, never logged, and never kept in the
-/// settings table. Only `configured` is exposed.
-const LLM_KEYRING_ACCOUNT: &str = "llm-api-key-v1";
+/// Every saved provider owns one account. Keys are never returned to the
+/// webview, never logged, and never kept in SQLite. Only `configured` is
+/// exposed.
+///
+/// The pre-v2 build used one fixed account. A provider migrated from those
+/// settings keeps that account (`llm-api-key-v1`) so the existing key does not
+/// have to be read or copied; new providers use `llm-api-key-v2-{providerId}`.
+pub const LEGACY_LLM_KEYRING_ACCOUNT: &str = "llm-api-key-v1";
+const LLM_KEYRING_PREFIX: &str = "llm-api-key-v2-";
+
+/// Keychain account for one provider. The id is a UUID, not a secret.
+pub fn llm_provider_key_account(provider_id: &str) -> String {
+    format!("{LLM_KEYRING_PREFIX}{provider_id}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LlmKeyError {
@@ -290,14 +301,15 @@ impl std::fmt::Display for LlmKeyError {
     }
 }
 
-fn llm_entry() -> Result<keyring::Entry, LlmKeyError> {
-    keyring::Entry::new(crate::audit::keys::KEYRING_SERVICE, LLM_KEYRING_ACCOUNT)
+fn llm_entry(account: &str) -> Result<keyring::Entry, LlmKeyError> {
+    keyring::Entry::new(crate::audit::keys::KEYRING_SERVICE, account)
         .map_err(|_| LlmKeyError::Unavailable)
 }
 
-/// Whether an API key is stored. No bytes leave the keychain.
-pub fn llm_api_key_configured() -> Result<bool, LlmKeyError> {
-    let entry = llm_entry()?;
+/// Whether an API key is stored for one provider account. No bytes leave the
+/// keychain.
+pub fn llm_api_key_configured(account: &str) -> Result<bool, LlmKeyError> {
+    let entry = llm_entry(account)?;
     match entry.get_password() {
         Ok(value) => Ok(!value.is_empty()),
         Err(keyring::Error::NoEntry) => Ok(false),
@@ -310,8 +322,8 @@ pub fn llm_api_key_configured() -> Result<bool, LlmKeyError> {
 /// The caller wraps it in `Zeroizing` and drops it when the request ends. This
 /// is the only path that yields the key; it must never reach an IPC result, an
 /// error message or a log line.
-pub fn llm_api_key() -> Result<Option<Zeroizing<String>>, LlmKeyError> {
-    let entry = llm_entry()?;
+pub fn llm_api_key(account: &str) -> Result<Option<Zeroizing<String>>, LlmKeyError> {
+    let entry = llm_entry(account)?;
     match entry.get_password() {
         Ok(value) if value.is_empty() => Ok(None),
         Ok(value) => Ok(Some(Zeroizing::new(value))),
@@ -320,8 +332,8 @@ pub fn llm_api_key() -> Result<Option<Zeroizing<String>>, LlmKeyError> {
     }
 }
 
-/// Validates and stores one API key.
-pub fn set_llm_api_key(api_key: &str) -> Result<(), LlmKeyError> {
+/// Validates and stores one API key under one provider account.
+pub fn set_llm_api_key(account: &str, api_key: &str) -> Result<(), LlmKeyError> {
     let value = api_key.trim();
     if value.is_empty()
         || value.chars().count() > MAX_SECRET_CHARS
@@ -329,14 +341,14 @@ pub fn set_llm_api_key(api_key: &str) -> Result<(), LlmKeyError> {
     {
         return Err(LlmKeyError::InvalidLength);
     }
-    llm_entry()?
+    llm_entry(account)?
         .set_password(value)
         .map_err(|_| LlmKeyError::Unavailable)
 }
 
-/// Deletes the stored API key. Idempotent.
-pub fn clear_llm_api_key() -> Result<(), LlmKeyError> {
-    match llm_entry()?.delete_credential() {
+/// Deletes the stored API key for one provider. Idempotent.
+pub fn clear_llm_api_key(account: &str) -> Result<(), LlmKeyError> {
+    match llm_entry(account)?.delete_credential() {
         Ok(()) => Ok(()),
         // Nothing stored: clearing is still a success.
         Err(keyring::Error::NoEntry) => Ok(()),

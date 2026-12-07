@@ -1,0 +1,97 @@
+name: Release
+
+# 发布由标签触发：推送 v0.3.0 之后，三平台并行打包并上传到同一个 Release。
+on:
+  push:
+    tags: ["v*"]
+
+# tauri-action 需要创建 Release 并上传产物。
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  # russh 的 aws-lc-rs 后端在 x86_64 上使用预编译 NASM 对象，避免额外工具链。
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+jobs:
+  publish-tauri:
+    name: ${{ matrix.name }}
+    strategy:
+      # 一个平台失败不应阻止其他平台继续上传。
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64
+            platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            args: ""
+          - name: Linux x64
+            platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            args: ""
+          - name: macOS universal
+            platform: macos-latest
+            target: universal-apple-darwin
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # Tauri v2 在 Linux 上链接 webkit2gtk 4.1 / GTK / appindicator。
+      - name: 安装 Linux 桌面依赖
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            patchelf
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets || matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.platform }}-${{ matrix.target }}
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 打包并发布
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Signet ${{ github.ref_name }}
+          releaseBody: |
+            Signet ${{ github.ref_name }} 桌面构建。
+
+            - Windows：MSI / NSIS 安装包
+            - Linux：deb / rpm / AppImage
+            - macOS：Universal DMG（arm64 + x64）
+
+            这些产物未做代码签名：Windows SmartScreen 与 macOS Gatekeeper 会提示。
+            macOS 首次打开可在 Finder 中右键 → 打开，或执行：
+            `xattr -dr com.apple.quarantine /Applications/Signet.app`
+
+            移动端（Android / iOS）不在本次产物内：当前后端依赖桌面原生确认与文件选择，
+            需要单独的移动端适配后再发布。
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

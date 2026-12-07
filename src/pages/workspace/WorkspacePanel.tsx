@@ -98,7 +98,15 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
       <section className="workspace-connect" aria-busy={busy || phase === "connecting"}>
         <div className="connect-card">
           <div className="connect-card-head">
-            <button type="button" className="ghost-button small" onClick={onExit}>
+            {/*
+              Leaving from the connect screen used to call `onExit` directly. When
+              the phase had already moved to `disconnected`/`failed` but the
+              backend still held a session (a lost transport, a failed reconnect),
+              that skipped `session_close` and left an orphan session plus a
+              connect slot behind. Routing through `leave` runs the same teardown
+              as the connected view; `disconnect` is a no-op without a session.
+            */}
+            <button type="button" className="ghost-button small" onClick={leave}>
               <Icon name="chevronRight" size={13} className="icon-flipped" />
               返回主机
             </button>
@@ -401,7 +409,13 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
             className="chat-composer"
             onSubmit={(event) => {
               event.preventDefault();
-              void chat.send(model.sessionModel);
+              // A half-configured pair is sent as "no choice" so the backend
+              // reports `providerNotConfigured` instead of a missing model.
+              const choice =
+                model.activeProviderId && model.activeModel
+                  ? { providerId: model.activeProviderId, model: model.activeModel }
+                  : null;
+              void chat.send(choice?.providerId ?? null, choice?.model ?? null);
             }}
           >
             <textarea
@@ -421,21 +435,20 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
               {/*
                 Model choice sits under the input because it changes what the
                 next message goes to. Choosing applies to this session only;
-                saving as default is an explicit second action. The provider and
-                base URL stay on the settings page, so this can never point an
-                existing key at a different endpoint.
+                saving as default is an explicit second action. The provider's
+                endpoint and key stay on the settings page, so this can never
+                point an existing key at a different host. Every option is an
+                already-saved provider/model pair (contract v2.0).
               */}
               <ChatModelPicker
                 llm={model.llm}
+                activeProviderId={model.activeProviderId}
                 activeModel={model.activeModel}
-                overridden={model.sessionModel !== null}
-                catalog={model.catalog}
+                overridden={model.sessionChoice !== null}
                 disabled={chat.streaming || busy}
                 busy={model.modelBusy}
-                catalogBusy={model.catalogBusy}
                 onChoose={model.chooseModel}
-                onSaveAsDefault={(value) => void model.saveAsDefault(value)}
-                onRefreshCatalog={() => void model.loadCatalog()}
+                onSaveAsDefault={() => void model.saveAsDefault()}
               />
               <div className="chat-composer-actions">
                 {chat.streaming ? (

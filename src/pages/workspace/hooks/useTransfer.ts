@@ -148,6 +148,13 @@ export function useTransfer({ client, sessionId, resetToken, busy, onError, noti
     mounted.current = true;
     return () => {
       mounted.current = false;
+      // Closing the drawer (or leaving the workspace) used to leave the channel
+      // objects alive: progress frames kept arriving for a component that was
+      // gone, and the backend kept the session's single transfer slot.
+      uploadChannelRef.current?.dispose();
+      uploadChannelRef.current = null;
+      downloadChannelRef.current?.dispose();
+      downloadChannelRef.current = null;
     };
   }, []);
 

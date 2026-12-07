@@ -122,7 +122,7 @@ export function createAgent(options: {
       proposalId: proposal.proposalId, command: proposal.command, commandHash: "a".repeat(64),
       riskLevel: proposal.risk.level, capabilities: proposal.risk.capabilities,
       decision: result?.decision, effectiveScope: result?.effectiveScope, confirmedBy: result?.confirmedBy,
-      exitCode: outcome === "executed" ? 0 : null, durationMs: outcome === "executed" ? 1 : null,
+      exitCode: null, durationMs: null,
     });
   }
 
@@ -159,14 +159,19 @@ export function createAgent(options: {
         finish(record.run, "failed");
         return;
       }
-      auditProposal(record, "execution", "started", result);
-      proposal.execution = { startedAt: timestamp(), finishedAt: timestamp(), durationMs: 1, exitCode: 0, outcome: "succeeded", resultPreview: "模拟结果：未执行任何真实命令。" };
-      proposal.status = "succeeded";
+      // The mock runs nothing. Recording `execution/executed` with exit code 0
+      // made the audit view show a successful execution next to a result that
+      // says "nothing was executed", which is exactly the kind of evidence the
+      // audit trail exists to make trustworthy. The approvals still happen, so
+      // the proposal/approval rows are real; the execution row is `blocked`
+      // and carries no exit code, matching "approved but never ran".
+      proposal.execution = { startedAt: timestamp(), finishedAt: timestamp(), durationMs: 0, exitCode: null, outcome: "blocked", resultPreview: "模拟流程：未执行任何真实命令。" };
+      proposal.status = "approved";
       record.call.status = "ok";
       record.call.resultPreview = proposal.execution.resultPreview;
-      record.call.durationMs = 1;
-      record.call.exitCode = 0;
-      auditProposal(record, "execution", "executed", result);
+      record.call.durationMs = 0;
+      record.call.exitCode = null;
+      auditProposal(record, "execution", "blocked", result);
     } else {
       record.call.status = "denied";
       record.call.resultPreview = result.status === "expired" ? "提议已过期，未执行。" : "提议已拒绝，未执行。";
@@ -254,7 +259,7 @@ export function createAgent(options: {
         const view = conversation(sessionId);
         return clone({ ...view, messages: view.messages.slice(-200), toolCalls: view.toolCalls.slice(-100), proposals: view.proposals.slice(-100) });
       },
-      aiSendMessage: async (sessionId: string, text: string, onEvent: RuntimeChannel<AiEvent>, model: string | null): Promise<AiRunHandle> => {
+      aiSendMessage: async (sessionId: string, text: string, onEvent: RuntimeChannel<AiEvent>, providerId: string | null, model: string | null): Promise<AiRunHandle> => {
         options.sessions.requireConnected(sessionId);
         // Validation order mirrors the backend: the text is checked before the
         // model configuration, so a bad prompt reports the field the user can
@@ -262,9 +267,9 @@ export function createAgent(options: {
         if (typeof text !== "string" || !text.trim()) throw commandError("invalidArgument", false, { field: "text" });
         const trimmed = text.trim();
         if (textEncoder.encode(trimmed).length > MAX_USER_TEXT_BYTES) throw commandError("invalidArgument", false, { field: "text" });
-        // Per-run override (contract v1.5): validated but never written back.
-        options.settings.resolveModelOverride(model);
-        options.settings.requireModel();
+        // Per-run selection (contract v2.0): a saved provider + model pair,
+        // validated here but never written back to settings.
+        options.settings.resolveTarget(providerId, model);
         if ([...runs.values()].some((run) => run.sessionId === sessionId && !run.finished)) throw commandError("runBusy", true);
         const channel = options.channel(onEvent);
         if (onEvent.closed) throw commandError("unavailable", true);

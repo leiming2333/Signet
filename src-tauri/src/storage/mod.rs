@@ -12,9 +12,10 @@ use rusqlite::Connection;
 
 pub mod hosts;
 pub mod known_hosts;
+pub mod providers;
 pub mod settings;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Storage-layer failure.
 ///
@@ -245,5 +246,202 @@ fn migrate(connection: &Connection) -> Result<(), StorageError> {
             "#,
         )?;
     }
+    if version < 4 {
+        // Multiple providers and their saved model lists (contract.md §5.5,
+        // v2.0). A provider row records the keychain account and the endpoint the
+        // key was written for; the key itself stays in the OS keychain.
+        //
+        // The version bump is part of the same transaction as the data move:
+        // committing v4 before the migration would make an interrupted run skip
+        // the whole block forever, silently losing the old configuration.
+        let transaction = connection.unchecked_transaction()?;
+        transaction.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS llm_providers (
+                provider_id TEXT PRIMARY KEY NOT NULL,
+                label TEXT NOT NULL,
+                label_folded TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK (kind IN ('openaiCompatible', 'ollama')),
+                base_url TEXT NOT NULL,
+                api_key_endpoint TEXT NOT NULL DEFAULT '',
+                key_account TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (label_folded)
+            );
+
+            CREATE TABLE IF NOT EXISTS llm_provider_models (
+                provider_id TEXT NOT NULL
+                    REFERENCES llm_providers (provider_id) ON DELETE CASCADE,
+                model TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (provider_id, model)
+            );
+            "#,
+        )?;
+
+        // Turn the pre-v2 single-provider settings into one saved provider. A
+        // fresh install has no such rows and stays empty: the settings page asks
+        // the user to add a provider instead of pretending a default exists.
+        migrate_legacy_llm_settings(&transaction)?;
+        transaction.execute_batch("PRAGMA user_version = 4;")?;
+        transaction.commit()?;
+    }
     Ok(())
+}
+
+/// One-time move from `settings` rows to the v4 provider tables.
+///
+/// The legacy API key account is reused rather than copied: the secret never
+/// leaves the keychain. This runs inside the v4 transaction, so a failure leaves
+/// `user_version` at 3, the old rows intact and the next startup free to retry.
+fn migrate_legacy_llm_settings(connection: &Connection) -> Result<(), StorageError> {
+    const KEY_PROVIDER: &str = "llm.provider";
+    const KEY_BASE_URL: &str = "llm.base_url";
+    const KEY_MODEL: &str = "llm.model";
+    const KEY_ENDPOINT: &str = "llm.api_key_endpoint";
+
+    let provider = settings::get(connection, KEY_PROVIDER)?;
+    let base_url = settings::get(connection, KEY_BASE_URL)?;
+    let model = settings::get(connection, KEY_MODEL)?;
+    if provider.is_none() && base_url.is_none() && model.is_none() {
+        return Ok(());
+    }
+
+    let kind = match provider.as_deref() {
+        Some("openaiCompatible") => crate::types::settings::LlmProviderKind::OpenaiCompatible,
+        _ => crate::types::settings::LlmProviderKind::Ollama,
+    };
+    let base_url = base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(crate::settings::DEFAULT_BASE_URL)
+        .to_string();
+    let label = match kind {
+        crate::types::settings::LlmProviderKind::Ollama => "Ollama",
+        crate::types::settings::LlmProviderKind::OpenaiCompatible => "OpenAI 兼容",
+    };
+    let provider_id = uuid::Uuid::new_v4().to_string();
+    let endpoint = settings::get(connection, KEY_ENDPOINT)?.unwrap_or_default();
+
+    providers::create_migrated(
+        connection,
+        &provider_id,
+        &crate::types::settings::LlmProviderInput {
+            label: label.to_string(),
+            kind,
+            base_url,
+        },
+        crate::credentials::LEGACY_LLM_KEYRING_ACCOUNT,
+        &endpoint,
+    )?;
+
+    settings::set(connection, "llm.default_provider_id", &provider_id)?;
+    if let Some(model) = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        providers::replace_models(connection, &provider_id, &[model.to_string()])?;
+        settings::set(connection, "llm.default_model", model)?;
+    } else {
+        settings::set(connection, "llm.default_model", "")?;
+    }
+
+    for key in [KEY_PROVIDER, KEY_BASE_URL, KEY_MODEL, KEY_ENDPOINT] {
+        connection.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_database_has_no_providers() {
+        let connection = open_in_memory().expect("db");
+        assert!(providers::list(&connection).expect("providers").is_empty());
+    }
+
+    #[test]
+    fn a_v3_database_migrates_to_one_provider_and_default() {
+        let connection = Connection::open_in_memory().expect("db");
+        configure(&connection).expect("configure");
+        // Recreate the v3 shape by hand, then run the same migrator.
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE settings (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO settings (key, value, updated_at) VALUES
+                    ('llm.provider', 'openaiCompatible', '2026-01-01T00:00:00.000Z'),
+                    ('llm.base_url', 'https://api.example.test/v1', '2026-01-01T00:00:00.000Z'),
+                    ('llm.model', 'gpt-4o-mini', '2026-01-01T00:00:00.000Z'),
+                    ('llm.api_key_endpoint', 'https://api.example.test/v1', '2026-01-01T00:00:00.000Z');
+                PRAGMA user_version = 3;
+                "#,
+            )
+            .expect("v3 schema");
+
+        migrate(&connection).expect("migrate");
+
+        let rows = providers::list(&connection).expect("providers");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].kind,
+            crate::types::settings::LlmProviderKind::OpenaiCompatible
+        );
+        assert_eq!(rows[0].base_url, "https://api.example.test/v1");
+        assert_eq!(
+            rows[0].key_account,
+            crate::credentials::LEGACY_LLM_KEYRING_ACCOUNT
+        );
+        assert_eq!(rows[0].api_key_endpoint, "https://api.example.test/v1");
+        assert_eq!(
+            providers::models(&connection, &rows[0].provider_id).expect("models"),
+            vec!["gpt-4o-mini".to_string()]
+        );
+        assert_eq!(
+            settings::get(&connection, "llm.default_provider_id")
+                .expect("default")
+                .as_deref(),
+            Some(rows[0].provider_id.as_str())
+        );
+        assert_eq!(
+            settings::get(&connection, "llm.default_model")
+                .expect("model")
+                .as_deref(),
+            Some("gpt-4o-mini")
+        );
+        // Legacy rows are gone so a later read cannot resurrect them.
+        assert!(settings::get(&connection, "llm.base_url")
+            .expect("old")
+            .is_none());
+    }
+
+    #[test]
+    fn a_v3_database_without_llm_rows_stays_without_providers() {
+        let connection = Connection::open_in_memory().expect("db");
+        configure(&connection).expect("configure");
+        connection
+            .execute_batch(
+                r#"
+                CREATE TABLE settings (
+                    key TEXT PRIMARY KEY NOT NULL,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                PRAGMA user_version = 3;
+                "#,
+            )
+            .expect("v3 schema");
+
+        migrate(&connection).expect("migrate");
+        assert!(providers::list(&connection).expect("providers").is_empty());
+    }
 }

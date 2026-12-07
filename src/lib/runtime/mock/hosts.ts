@@ -49,6 +49,7 @@ function validatedInput(input: HostInput): HostInput {
 
 export function createHosts(options: {
   seed: boolean;
+  faults: () => import("./faults").MockFaults;
   connectionForHost: (hostId: string) => HostConnection;
   inUse: (hostId: string) => boolean;
   onChanged: (hostId: string) => void;
@@ -141,6 +142,11 @@ export function createHosts(options: {
           ? (typeof credential.password === "string" ? credential.password.length : 0)
           : (typeof credential.passphrase === "string" ? credential.passphrase.length : 0);
         if (length < 1 || length > 4096) throw commandError("credentialInvalid");
+        // The real backend returns `credentialStoreUnavailable` when the OS
+        // keychain rejects a write; persisting must never pretend to succeed.
+        if (persist && options.faults().credentialStore === "unavailable") {
+          throw commandError("credentialStoreUnavailable");
+        }
         // Mock never connects, so it cannot use the secret. Record only the
         // contract-visible flags: persisting is simulated, the value is dropped.
         record.credential = { configured: true, persisted: persist };

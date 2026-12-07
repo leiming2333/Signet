@@ -94,7 +94,16 @@ describe("in-memory BackendClient", () => {
     const view = await runtime.client.commands.aiConversationGet(session.sessionId);
     expect(view.proposals[0].execution?.resultPreview).toContain("未执行任何真实命令");
     const audit = await runtime.client.commands.auditList({});
-    expect(audit.entries.filter((entry) => entry.proposalId === created.proposal.proposalId).map((entry) => entry.kind)).toEqual(["execution", "execution", "approval", "proposal"]);
+    const rows = audit.entries.filter((entry) => entry.proposalId === created.proposal.proposalId);
+    // The mock runs nothing: it must not claim a successful execution. There is
+    // exactly one execution row (approved-but-never-ran), and it carries no exit
+    // code, so the audit view cannot be mistaken for evidence of a real run.
+    expect(rows.map((entry) => entry.kind)).toEqual(["execution", "approval", "proposal"]);
+    const executionRow = rows.find((entry) => entry.kind === "execution")!;
+    expect(executionRow.outcome).toBe("blocked");
+    expect(executionRow.exitCode ?? null).toBeNull();
+    expect(view.proposals[0].execution?.outcome).toBe("blocked");
+    expect(view.proposals[0].execution?.exitCode ?? null).toBeNull();
     expect((await runtime.client.commands.auditVerify()).valid).toBe(true);
     detach();
   });
@@ -128,6 +137,27 @@ describe("in-memory BackendClient", () => {
     expect(next.proposal.status).toBe("pending");
     await runtime.client.commands.approvalDecide(next.proposal.proposalId, { kind: "deny" });
     detach();
+  });
+
+  it("reports a keychain outage instead of pretending a credential was persisted", async () => {
+    // The real backend fails closed with `credentialStoreUnavailable` when the
+    // OS keychain rejects a write. Without a fault switch this recovery path
+    // (telling the user to fall back to "this session only") was untested.
+    const { host } = await connected(runtime);
+    runtime.controls!.setFaults({ credentialStore: "unavailable" });
+    await expect(
+      runtime.client.commands.hostsCredentialsSet(host.hostId, { type: "privateKeyPassphrase", passphrase: "fixture" }, true),
+    ).rejects.toMatchObject({ code: "credentialStoreUnavailable" });
+    // Nothing may be reported as configured after a rejected persist.
+    expect((await runtime.client.commands.hostsCredentialsStatus(host.hostId)).persisted).toBe(false);
+
+    // Session-only credentials are in-memory and stay available.
+    const ephemeral = await runtime.client.commands.hostsCredentialsSet(
+      host.hostId,
+      { type: "privateKeyPassphrase", passphrase: "fixture" },
+      false,
+    );
+    expect(ephemeral).toMatchObject({ configured: true, persisted: false });
   });
 
   it("returns the existing connected session without creating a transport or repeating credentials", async () => {
@@ -164,7 +194,7 @@ describe("in-memory BackendClient", () => {
     runtime.controls!.disconnect(session.sessionId);
     runtime.controls!.setFaults({ connection: "hostUnreachable" });
     await expect(runtime.client.commands.sessionReconnect(session.sessionId)).rejects.toMatchObject({ code: "hostUnreachable" });
-    await expect(runtime.client.commands.aiSendMessage(session.sessionId, "旧会话", runtime.client.channels.ai(() => {}), null)).rejects.toMatchObject({ code: "notConnected" });
+    await expect(runtime.client.commands.aiSendMessage(session.sessionId, "旧会话", runtime.client.channels.ai(() => {}), null, null)).rejects.toMatchObject({ code: "notConnected" });
     runtime.controls!.setFaults({ connection: "none" });
     const next = await runtime.client.commands.sessionReconnect(session.sessionId);
     expect(next.sessionId).not.toBe(session.sessionId);
@@ -241,7 +271,7 @@ describe("in-memory BackendClient", () => {
     const { session } = await connected(runtime);
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const channel = runtime.client.channels.ai(() => { throw new Error("sensitive-stream-fixture"); });
-    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel, null);
+    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel, null, null);
     await vi.advanceTimersByTimeAsync(35);
     expect(channel.closed).toBe(true);
     expect(log).not.toHaveBeenCalled();
@@ -257,7 +287,7 @@ describe("in-memory BackendClient", () => {
       if (event.type === "proposalCreated") proposalId = event.proposal.proposalId;
       if (event.type === "approvalResolved") channel.dispose();
     });
-    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel, null);
+    await runtime.client.commands.aiSendMessage(session.sessionId, "固定问题", channel, null, null);
     await vi.advanceTimersByTimeAsync(35);
     const pending = runtime.client.commands.approvalDecide(proposalId, { kind: "allowOnce" });
     runtime.confirmation.respond(runtime.confirmation.store.getState().pending!.requestId, "allowOnce");
@@ -289,18 +319,19 @@ describe("in-memory BackendClient", () => {
     const { session } = await connected(runtime);
     const channel = () => runtime.client.channels.ai(() => {});
     await expect(
-      runtime.client.commands.aiSendMessage(session.sessionId, "a".repeat(16 * 1024 + 1), channel(), null),
+      runtime.client.commands.aiSendMessage(session.sessionId, "a".repeat(16 * 1024 + 1), channel(), null, null),
     ).rejects.toMatchObject({ code: "invalidArgument", details: { field: "text" } });
     // 6000 CJK characters are 18 000 bytes: under the old 65 536-character
     // check this was accepted.
     await expect(
-      runtime.client.commands.aiSendMessage(session.sessionId, "中".repeat(6000), channel(), null),
+      runtime.client.commands.aiSendMessage(session.sessionId, "中".repeat(6000), channel(), null, null),
     ).rejects.toMatchObject({ code: "invalidArgument", details: { field: "text" } });
 
     const run = await runtime.client.commands.aiSendMessage(
       session.sessionId,
       "中".repeat(5000), // 15 000 bytes: within the backend's limit
       channel(),
+      null,
       null,
     );
     await runtime.client.commands.aiCancelRun(run.runId);
@@ -309,33 +340,88 @@ describe("in-memory BackendClient", () => {
 
   it("reports the text field before the model configuration", async () => {
     // `ai_send_message` validates the prompt before it resolves the provider, so
-    // an empty prompt is `invalidArgument(field: text)` even when no model is
-    // configured. The mock must not invert that precedence.
+    // an empty prompt is `invalidArgument(field: text)` even when the provider
+    // has no usable key. The mock must not invert that precedence.
+    const created = await runtime.client.commands.settingsCreateProvider({
+      label: "OpenAI 测试", kind: "openaiCompatible", baseUrl: "https://api.example.com/v1",
+    });
+    const provider = created.llm.providers.find((candidate) => candidate.label === "OpenAI 测试")!;
+    await runtime.client.commands.settingsUpdateProviderModels(provider.providerId, ["gpt-candidate"]);
     await runtime.client.commands.settingsUpdateLlm({
-      provider: "openaiCompatible", baseUrl: "https://api.example.com", model: "gpt-candidate",
+      defaultProviderId: provider.providerId, defaultModel: "gpt-candidate",
     });
     const { session } = await connected(runtime);
     await expect(
-      runtime.client.commands.aiSendMessage(session.sessionId, "   ", runtime.client.channels.ai(() => {}), null),
+      runtime.client.commands.aiSendMessage(session.sessionId, "   ", runtime.client.channels.ai(() => {}), null, null),
     ).rejects.toMatchObject({ code: "invalidArgument", details: { field: "text" } });
     await expect(
-      runtime.client.commands.aiSendMessage(session.sessionId, "有效问题", runtime.client.channels.ai(() => {}), null),
+      runtime.client.commands.aiSendMessage(session.sessionId, "有效问题", runtime.client.channels.ai(() => {}), null, null),
     ).rejects.toMatchObject({ code: "providerNotConfigured" });
   });
 
-  it("validates a self-test candidate before the saved configuration", async () => {
-    // contract v1.5: a candidate model may be checked before it is saved, so the
-    // override is validated first. Discovery needs no model at all; both still
-    // fail closed on a missing OpenAI key.
-    await runtime.client.commands.settingsUpdateLlm({
-      provider: "openaiCompatible", baseUrl: "https://api.example.com", model: "gpt-candidate",
+  it("validates a self-test candidate before the saved key", async () => {
+    // A saved model may be checked before the key is configured; discovery needs
+    // no model at all. Both still fail closed on a missing OpenAI-compatible key.
+    const created = await runtime.client.commands.settingsCreateProvider({
+      label: "OpenAI 测试", kind: "openaiCompatible", baseUrl: "https://api.example.com/v1",
     });
-    await expect(runtime.client.commands.settingsTestLlm("bad\u0007model"))
+    const provider = created.llm.providers.find((candidate) => candidate.label === "OpenAI 测试")!;
+    await runtime.client.commands.settingsUpdateProviderModels(provider.providerId, ["gpt-candidate"]);
+    await runtime.client.commands.settingsUpdateLlm({
+      defaultProviderId: provider.providerId, defaultModel: "gpt-candidate",
+    });
+    await expect(runtime.client.commands.settingsTestLlm(provider.providerId, "bad\u0007model"))
       .rejects.toMatchObject({ code: "invalidArgument", details: { field: "model" } });
-    await expect(runtime.client.commands.settingsTestLlm(null))
+    await expect(runtime.client.commands.settingsTestLlm(provider.providerId, null))
       .rejects.toMatchObject({ code: "providerNotConfigured" });
-    await expect(runtime.client.commands.settingsListModels())
+    await expect(runtime.client.commands.settingsListModels(provider.providerId))
       .rejects.toMatchObject({ code: "providerNotConfigured" });
+  });
+
+  it("only accepts provider + model pairs from the saved list", async () => {
+    const { session } = await connected(runtime);
+    const provider = (await runtime.client.commands.settingsGet()).llm.providers[0];
+    // Provider without model is ambiguous, not "the first saved model".
+    await expect(runtime.client.commands.aiSendMessage(
+      session.sessionId, "问题", runtime.client.channels.ai(() => {}), provider.providerId, null,
+    )).rejects.toMatchObject({ code: "invalidArgument", details: { field: "model" } });
+    // A model outside the saved list is rejected even with the right provider.
+    await expect(runtime.client.commands.aiSendMessage(
+      session.sessionId, "问题", runtime.client.channels.ai(() => {}), provider.providerId, "invented",
+    )).rejects.toMatchObject({ code: "invalidArgument", details: { field: "model" } });
+    // A model alone uses the saved default provider.
+    const run = await runtime.client.commands.aiSendMessage(
+      session.sessionId, "问题", runtime.client.channels.ai(() => {}), null, "qwen2.5-coder:7b",
+    );
+    await runtime.client.commands.aiCancelRun(run.runId);
+    await vi.advanceTimersByTimeAsync(50);
+  });
+
+  it("manages independent providers, keys and defaults", async () => {
+    const created = await runtime.client.commands.settingsCreateProvider({
+      label: "OpenAI",
+      kind: "openaiCompatible",
+      baseUrl: "https://api.openai.com/v1",
+    });
+    const openai = created.llm.providers.find((candidate) => candidate.label === "OpenAI")!;
+    expect(openai.models).toEqual([]);
+    expect(openai.apiKeyConfigured).toBe(false);
+
+    await runtime.client.commands.settingsSetProviderApiKey(openai.providerId, "sk-fixture");
+    await runtime.client.commands.settingsUpdateProviderModels(openai.providerId, ["gpt-4o", "gpt-4o-mini"]);
+    await runtime.client.commands.settingsUpdateLlm({
+      defaultProviderId: openai.providerId, defaultModel: "gpt-4o",
+    });
+
+    // The default model cannot be removed from its list.
+    await expect(runtime.client.commands.settingsUpdateProviderModels(openai.providerId, ["gpt-4o-mini"]))
+      .rejects.toMatchObject({ code: "invalidArgument", details: { field: "models" } });
+
+    // Deleting the default provider clears the default and never revives it.
+    const after = await runtime.client.commands.settingsDeleteProvider(openai.providerId);
+    expect(after.llm.defaultProviderId).toBeNull();
+    expect(after.llm.defaultModel).toBe("");
+    expect(after.llm.providers.some((provider) => provider.providerId === openai.providerId)).toBe(false);
   });
 
   it("does not expose development fault switches in production", () => {

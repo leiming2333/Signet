@@ -1005,6 +1005,140 @@
   line-height: 1.5;
 }
 
+.settings-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.settings-panel-header > h2 {
+  font-size: var(--fs-lg);
+}
+
+.settings-empty {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.settings-subpanel {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-3);
+  background: var(--surface-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.settings-inline {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+.settings-inline input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-unsaved {
+  align-self: center;
+  color: var(--warning, var(--text-3));
+  font-size: var(--fs-xs);
+}
+
+.provider-list {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.provider-card {
+  display: grid;
+  gap: 3px;
+  width: 100%;
+  padding: var(--sp-3);
+  text-align: left;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.provider-card:hover:not(:disabled) {
+  background: var(--surface-3);
+  border-color: var(--border-strong);
+}
+
+.provider-card.selected {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.provider-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.provider-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.provider-card-head strong {
+  font-size: var(--fs-sm);
+}
+
+.provider-card-meta {
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  overflow-wrap: anywhere;
+}
+
+.provider-default-badge,
+.model-default-badge {
+  padding: 1px 6px;
+  color: var(--accent-strong, var(--text-1));
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+
+.model-list {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.model-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+}
+
+.model-row-name {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  overflow-wrap: anywhere;
+}
+
+
 /* --------------------------------------------------------------------------
    Mobile navigation
    -------------------------------------------------------------------------- */

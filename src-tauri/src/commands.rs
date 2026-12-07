@@ -31,7 +31,9 @@ use crate::types::hosts::{
 use crate::types::sessions::{
     HostKeyDecision, SessionConnectResult, SessionInfo, SessionState, SessionSummary,
 };
-use crate::types::settings::{AppSettings, LlmModelCatalog, LlmSettingsInput, LlmTestResult};
+use crate::types::settings::{
+    AppSettings, LlmDefaultInput, LlmModelCatalog, LlmProviderInput, LlmTestResult,
+};
 use crate::types::terminal::{RawTerminalChunk, TerminalInfo};
 use crate::types::transfer::{
     DownloadEvent, DownloadInfo, LocalFileSelection, LocalSaveSelection, RemoteDirListing,
@@ -78,9 +80,13 @@ pub const ALL_COMMANDS: &[&str] = &[
     "audit_get",
     "audit_verify",
     "settings_get",
+    "settings_create_provider",
+    "settings_update_provider",
+    "settings_delete_provider",
+    "settings_set_provider_api_key",
+    "settings_clear_provider_api_key",
+    "settings_update_provider_models",
     "settings_update_llm",
-    "settings_set_api_key",
-    "settings_clear_api_key",
     "settings_test_llm",
     "settings_list_models",
 ];
@@ -593,6 +599,9 @@ fn audit_error(error: crate::audit::AuditError) -> CommandError {
         AuditError::Corrupt(_) | AuditError::Json(_) => {
             CommandError::internal("审计记录无法解析，哈希链可能已损坏。")
         }
+        AuditError::Truncated => CommandError::internal(
+            "审计链尾部缺失且哈希锚点未对齐，已停止写入；请从备份恢复后重新校验。",
+        ),
         AuditError::Cipher | AuditError::Io(_) | AuditError::Sqlite(_) => {
             CommandError::new(ErrorCode::AuditUnavailable, "审计存储当前不可用。")
         }
@@ -2114,6 +2123,7 @@ pub async fn ai_send_message(
     session_id: String,
     text: String,
     on_event: Channel<AiEvent>,
+    provider_id: Option<String>,
     model: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<AiRunHandle, CommandError> {
@@ -2134,14 +2144,14 @@ pub async fn ai_send_message(
     };
 
     let text = validate_ai_text(&text)?;
-    // Per-run override (contract v1.5): affects this run only and is never
-    // written back to settings. Validation happens before the run slot is taken.
-    let model_override = crate::settings::resolve_model_override(model.as_deref())
-        .map_err(|error| CommandError::invalid_argument(error.message).with_field(error.field))?;
-    let config = llm_request_config(&state)?;
-    // The run's model is pinned here, once: every model turn inside the run —
-    // including the turns after a tool result — must use the same model.
-    let model = model_override.unwrap_or(config.model);
+    // Per-session override (contract v2.0): `providerId` + `model` are a pair and
+    // must come from the provider's saved model list. The selection affects this
+    // run only and is never written back to settings. The pair is resolved before
+    // the run slot is taken so a rejected choice does not reserve anything.
+    let config = llm_request_config(&state, provider_id.as_deref(), model.as_deref())?;
+    // The run's provider and model are pinned here, once: every model turn inside
+    // the run — including the turns after a tool result — must use the same pair.
+    let model = config.model;
     let run = state.ai.begin_run(&session_id, text)?;
     let handle = run.handle.clone();
 
@@ -2215,105 +2225,63 @@ fn ai_session(state: &State<'_, AppState>, session_id: &str) -> Result<SessionIn
         .ok_or_else(|| CommandError::not_found("该会话不存在，可能已关闭。"))
 }
 
-/// Saved provider settings that do not depend on the model name.
-///
-/// Model discovery and the pre-save self-test must work before any model is
-/// saved (`contract.md` §6.6, v1.5), so "a model must exist" is *not* part of
-/// reading the provider. Callers that need a model ask [`require_model`] or
-/// [`probe_model`] explicitly; the saved name is returned as stored so they do
-/// not have to read settings twice.
-struct LlmProviderConfig {
-    provider: crate::types::settings::LlmProvider,
+/// Resolved, validated model configuration for one run or self-test.
+#[derive(Debug)]
+struct LlmRequestConfig {
+    provider: crate::types::settings::LlmProviderKind,
     base_url: String,
     model: String,
     api_key: Option<zeroize::Zeroizing<String>>,
 }
 
-/// Re-derives the provider configuration on every command (contract §6.4).
+/// Final checks shared by runs and probes.
 ///
-/// Nothing is cached: a settings change takes effect on the next call, and an
-/// unusable base URL or a missing key fails closed instead of calling a default
-/// endpoint.
-fn llm_provider_config(state: &State<'_, AppState>) -> Result<LlmProviderConfig, CommandError> {
-    let llm = {
-        let connection = database(state)?;
-        crate::settings::load_llm(&connection)
-            .map_err(|_| CommandError::internal("读取模型设置时出错。"))?
-    };
-
-    if crate::settings::validate_base_url(&llm.base_url).is_err() {
+/// A stored endpoint is re-validated on every call, so an out-of-band database
+/// edit cannot make the backend call a plain-HTTP remote host. An
+/// OpenAI-compatible provider without a usable key fails closed here.
+fn finish_request_config(
+    target: crate::settings::ResolvedTarget,
+    api_key: Option<zeroize::Zeroizing<String>>,
+) -> Result<LlmRequestConfig, CommandError> {
+    if crate::settings::validate_base_url(&target.base_url).is_err() {
         return Err(CommandError::new(
             ErrorCode::ProviderNotConfigured,
             "模型地址不符合要求，请前往设置修正。",
         ));
     }
-
-    let api_key = crate::credentials::llm_api_key().map_err(|_| {
-        CommandError::new(
-            ErrorCode::ProviderNotConfigured,
-            "无法读取 API Key，请检查系统钥匙串后重试。",
-        )
-    })?;
-    if llm.provider == crate::types::settings::LlmProvider::OpenaiCompatible && api_key.is_none() {
+    if target.kind == crate::types::settings::LlmProviderKind::OpenaiCompatible && api_key.is_none()
+    {
         return Err(CommandError::new(
             ErrorCode::ProviderNotConfigured,
             "该模型提供方需要 API Key，请前往设置提交。",
         ));
     }
-
-    Ok(LlmProviderConfig {
-        provider: llm.provider,
-        base_url: llm.base_url,
-        model: llm.model,
+    Ok(LlmRequestConfig {
+        provider: target.kind,
+        base_url: target.base_url,
+        model: target.model,
         api_key,
     })
 }
 
-/// Resolved, validated model configuration for one run.
-struct LlmRequestConfig {
-    provider: crate::types::settings::LlmProvider,
-    base_url: String,
-    model: String,
-    api_key: Option<zeroize::Zeroizing<String>>,
-}
-
-/// The saved default model, which a run cannot go without.
-fn require_model(saved_model: &str) -> Result<String, CommandError> {
-    let model = saved_model.trim();
-    if model.is_empty() {
-        return Err(CommandError::new(
-            ErrorCode::ProviderNotConfigured,
-            "尚未配置模型名称，请前往设置填写。",
-        ));
-    }
-    Ok(model.to_string())
-}
-
-/// Model for one self-test probe (`contract.md` §6.6, v1.5).
+/// Resolves the provider + model pair for one AI run (`contract.md` §6.4, v2.0).
 ///
-/// A candidate supplied before saving wins over the saved default: that is the
-/// whole point of the override, so an empty saved model must not short-circuit
-/// it. With no candidate the strict rule still applies.
-fn probe_model(saved_model: &str, override_model: Option<String>) -> Result<String, CommandError> {
-    match override_model {
-        Some(model) => Ok(model),
-        None => require_model(saved_model),
-    }
-}
-
-/// Resolves the configuration for one AI run.
-///
-/// A run always needs a model: `ai_send_message` applies its per-run override
-/// after this check, so the saved default must exist (§6.4, v1.5).
-fn llm_request_config(state: &State<'_, AppState>) -> Result<LlmRequestConfig, CommandError> {
-    let config = llm_provider_config(state)?;
-    let model = require_model(&config.model)?;
-    Ok(LlmRequestConfig {
-        provider: config.provider,
-        base_url: config.base_url,
-        model,
-        api_key: config.api_key,
-    })
+/// Nothing is cached: a settings change takes effect on the next call. The pair
+/// must already be saved, so a webview cannot hand the provider an arbitrary
+/// model name.
+fn llm_request_config(
+    state: &State<'_, AppState>,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Result<LlmRequestConfig, CommandError> {
+    let (target, api_key) = {
+        let connection = database(state)?;
+        let target = crate::settings::resolve_target(&connection, provider_id, model)
+            .map_err(settings_error)?;
+        let api_key = crate::settings::target_api_key(&target).map_err(settings_error)?;
+        (target, api_key)
+    };
+    finish_request_config(target, api_key)
 }
 
 // --- Approval (contract §6.5, delivered in P2) -----------------------------
@@ -2492,24 +2460,46 @@ pub async fn audit_verify(state: State<'_, AppState>) -> Result<AuditVerificatio
 /// A keychain read failure is reported instead of guessing `false`: claiming a
 /// key is absent while one is stored would send the user into a re-entry loop.
 fn settings_snapshot(state: &State<'_, AppState>) -> Result<AppSettings, CommandError> {
-    let api_key_configured = crate::credentials::llm_api_key_configured()
-        .map_err(|_| CommandError::internal("无法确认 API Key 状态，系统钥匙串当前不可用。"))?;
     let audit_status = if state.audit_keys.is_some() {
         crate::types::settings::AuditKeyStatus::Available
     } else {
         crate::types::settings::AuditKeyStatus::Unavailable
     };
     let connection = database(state)?;
-    crate::settings::snapshot(&connection, api_key_configured, audit_status)
-        .map_err(|_| CommandError::internal("读取设置时出错。"))
+    crate::settings::snapshot(&connection, audit_status, |account| {
+        crate::credentials::llm_api_key_configured(account).map_err(|_| ())
+    })
+    .map_err(settings_error)
 }
 
-fn settings_error(error: crate::settings::UpdateError) -> CommandError {
+fn settings_error(error: crate::settings::SettingsError) -> CommandError {
+    use crate::settings::SettingsError;
     match error {
-        crate::settings::UpdateError::Invalid(field) => {
+        SettingsError::Invalid(field) => {
             CommandError::new(ErrorCode::InvalidArgument, field.message).with_field(field.field)
         }
-        crate::settings::UpdateError::Storage(_) => CommandError::internal("保存设置时出错。"),
+        SettingsError::NotFound => CommandError::not_found("该供应商不存在，可能已被删除。"),
+        SettingsError::NotConfigured(message) => {
+            CommandError::new(ErrorCode::ProviderNotConfigured, message)
+        }
+        SettingsError::Keychain => CommandError::new(
+            ErrorCode::CredentialStoreUnavailable,
+            "系统钥匙串不可用，无法读取或保存 API Key。",
+        ),
+        SettingsError::Storage(error) => match error {
+            StorageError::InvalidField(field) => {
+                CommandError::invalid_argument("供应商配置不符合要求，请检查标出的字段。")
+                    .with_field(field)
+            }
+            StorageError::Conflict(field) => {
+                CommandError::new(ErrorCode::Conflict, "已存在同名供应商，请换一个名称。")
+                    .with_field(field)
+            }
+            StorageError::UnsupportedSchema(_) => {
+                CommandError::internal("本地数据版本高于当前程序支持的版本，请更新 Signet 后重试。")
+            }
+            StorageError::Sqlite(_) => CommandError::internal("读取模型设置时出错。"),
+        },
     }
 }
 
@@ -2521,76 +2511,138 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<AppSettings, Com
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_update_llm(
-    input: LlmSettingsInput,
+pub async fn settings_create_provider(
+    input: LlmProviderInput,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, CommandError> {
     {
         let connection = database(&state)?;
-        crate::settings::update_llm(&connection, &input).map_err(settings_error)?;
+        crate::settings::create_provider(&connection, &input).map_err(settings_error)?;
     }
     settings_snapshot(&state)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_set_api_key(
-    api_key: String,
+pub async fn settings_update_provider(
+    provider_id: String,
+    input: LlmProviderInput,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, CommandError> {
-    // The key goes straight into the keychain and is never logged, echoed or
-    // kept in application state.
-    crate::credentials::set_llm_api_key(&api_key).map_err(|error| match error {
-        crate::credentials::LlmKeyError::InvalidLength => {
-            CommandError::new(ErrorCode::InvalidArgument, "API Key 不能为空或过长。")
-                .with_field("apiKey")
-        }
-        crate::credentials::LlmKeyError::Unavailable => CommandError::new(
-            ErrorCode::CredentialStoreUnavailable,
-            "系统钥匙串不可用，无法保存 API Key。",
-        ),
-    })?;
+    {
+        let connection = database(&state)?;
+        crate::settings::update_provider(&connection, &provider_id, &input)
+            .map_err(settings_error)?;
+    }
     settings_snapshot(&state)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn settings_clear_api_key(
+pub async fn settings_delete_provider(
+    provider_id: String,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    {
+        let connection = database(&state)?;
+        crate::settings::delete_provider(&connection, &provider_id).map_err(settings_error)?;
+    }
+    settings_snapshot(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_set_provider_api_key(
+    provider_id: String,
+    api_key: String,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    // The key goes straight into the keychain and is never logged, echoed,
+    // returned or kept in application state.
+    {
+        let connection = database(&state)?;
+        crate::settings::set_provider_api_key(&connection, &provider_id, &api_key)
+            .map_err(settings_error)?;
+    }
+    settings_snapshot(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_clear_provider_api_key(
+    provider_id: String,
     state: State<'_, AppState>,
 ) -> Result<AppSettings, CommandError> {
     // Idempotent: clearing an absent key succeeds.
-    crate::credentials::clear_llm_api_key().map_err(|_| {
-        CommandError::new(
-            ErrorCode::CredentialStoreUnavailable,
-            "系统钥匙串不可用，无法清除 API Key。",
-        )
-    })?;
+    {
+        let connection = database(&state)?;
+        crate::settings::clear_provider_api_key(&connection, &provider_id)
+            .map_err(settings_error)?;
+    }
+    settings_snapshot(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_update_provider_models(
+    provider_id: String,
+    models: Vec<String>,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    {
+        let connection = database(&state)?;
+        crate::settings::update_provider_models(&connection, &provider_id, &models)
+            .map_err(settings_error)?;
+    }
+    settings_snapshot(&state)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn settings_update_llm(
+    input: LlmDefaultInput,
+    state: State<'_, AppState>,
+) -> Result<AppSettings, CommandError> {
+    {
+        let connection = database(&state)?;
+        crate::settings::update_default(&connection, &input).map_err(settings_error)?;
+    }
     settings_snapshot(&state)
 }
 
 /// Total budget for one self-test request (`contract.md` §6.6).
 const LLM_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Model connectivity self-test (`contract.md` §6.6).
+/// Model connectivity self-test (`contract.md` §6.6, v2.0).
 ///
-/// Uses the **saved** configuration so a test can never run against form values
-/// the user has not committed. The optional `model` (v1.5) overrides only the
-/// model name for this one probe — useful to check a candidate before saving —
-/// and is never persisted. One minimal request goes through the same provider
-/// client as a real run; nothing is persisted, no conversation or audit row is
-/// created, and the preview is redacted and capped in `ai::provider::probe`.
+/// Uses the **saved** provider so a test can never run against form values the
+/// user has not committed. The optional `model` must already be in that
+/// provider's list; without it the saved default (or a single saved model) is
+/// used. One minimal request goes through the same provider client as a real
+/// run; nothing is persisted, no conversation or audit row is created, and the
+/// preview is redacted and capped in `ai::provider::probe`.
 #[tauri::command]
 #[specta::specta]
 pub async fn settings_test_llm(
+    provider_id: String,
     model: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<LlmTestResult, CommandError> {
-    let override_model = crate::settings::resolve_model_override(model.as_deref())
-        .map_err(|error| CommandError::invalid_argument(error.message).with_field(error.field))?;
-    let config = llm_provider_config(&state)?;
-    let model = probe_model(&config.model, override_model)?;
-    let probe =
-        crate::ai::provider::probe(config.provider, &config.base_url, &model, config.api_key);
+    let (target, api_key) = {
+        let connection = database(&state)?;
+        let target =
+            crate::settings::resolve_probe_target(&connection, &provider_id, model.as_deref())
+                .map_err(settings_error)?;
+        let api_key = crate::settings::target_api_key(&target).map_err(settings_error)?;
+        (target, api_key)
+    };
+    let config = finish_request_config(target, api_key)?;
+    let probe = crate::ai::provider::probe(
+        config.provider,
+        &config.base_url,
+        &config.model,
+        config.api_key,
+    );
     match tokio::time::timeout(LLM_TEST_TIMEOUT, probe).await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(error)) => Err(crate::ai::provider_error(error)),
@@ -2601,22 +2653,31 @@ pub async fn settings_test_llm(
     }
 }
 
-/// Total budget for one model-list query (`contract.md` §6.6, v1.5).
+/// Total budget for one model-list query (`contract.md` §6.6, v2.0).
 const LLM_MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
-/// Lists the models the saved provider advertises (`contract.md` §6.6, v1.5).
+/// Lists the models one provider advertises (`contract.md` §6.6, v2.0).
 ///
 /// Read-only discovery: no conversation, no tools, no settings write, no audit
-/// row. A failure is reported as `source: "unavailable"` with an empty list so
-/// the UI falls back to free-text entry; it must never claim "no models exist".
+/// row. The result is **not** imported automatically: the settings page shows it
+/// and the user saves the models they want. A failure is reported as
+/// `source: "unavailable"` with an empty list; it must never claim "no models
+/// exist".
 #[tauri::command]
 #[specta::specta]
 pub async fn settings_list_models(
+    provider_id: String,
     state: State<'_, AppState>,
 ) -> Result<LlmModelCatalog, CommandError> {
     // Discovery must work before any model is saved: that is what the list is
-    // for. Reading the provider without the model precondition is deliberate.
-    let config = llm_provider_config(&state)?;
+    // for. Only the endpoint is resolved here.
+    let config = {
+        let connection = database(&state)?;
+        let target = crate::settings::provider_endpoint(&connection, &provider_id)
+            .map_err(settings_error)?;
+        let api_key = crate::settings::target_api_key(&target).map_err(settings_error)?;
+        finish_request_config(target, api_key)?
+    };
     let query = crate::ai::provider::list_models(config.provider, &config.base_url, config.api_key);
     match tokio::time::timeout(LLM_MODEL_LIST_TIMEOUT, query).await {
         Ok(Ok(Some(models))) => Ok(crate::settings::model_catalog(models, true)),
@@ -2639,10 +2700,10 @@ mod tests {
     }
 
     #[test]
-    fn command_surface_matches_contract_v1_8() {
-        // 39 commands, `contract.md` §6.1 (v1.8 added directory browsing and
-        // download alongside the v1.7 upload commands).
-        assert_eq!(ALL_COMMANDS.len(), 39);
+    fn command_surface_matches_contract_v2_0() {
+        // 43 commands, `contract.md` §6.1 (v2.0 replaced the two single-provider
+        // API-key commands with six provider-scoped settings commands).
+        assert_eq!(ALL_COMMANDS.len(), 43);
 
         let expected = [
             "hosts_list",
@@ -2679,9 +2740,13 @@ mod tests {
             "audit_get",
             "audit_verify",
             "settings_get",
+            "settings_create_provider",
+            "settings_update_provider",
+            "settings_delete_provider",
+            "settings_set_provider_api_key",
+            "settings_clear_provider_api_key",
+            "settings_update_provider_models",
             "settings_update_llm",
-            "settings_set_api_key",
-            "settings_clear_api_key",
             "settings_test_llm",
             "settings_list_models",
         ];
@@ -2840,39 +2905,78 @@ mod tests {
     }
 
     #[test]
-    fn a_probe_can_validate_a_candidate_before_any_model_is_saved() {
-        // contract v1.5: the override exists for "check a candidate, then save".
-        // Requiring the saved default first would defeat it on a fresh install,
-        // where the default model is deliberately empty.
+    fn settings_errors_map_to_contract_codes_without_leaking_sql() {
+        use crate::settings::SettingsError;
+
+        let invalid = settings_error(SettingsError::Invalid(crate::settings::FieldError {
+            field: "label",
+            message: "请填写供应商名称。",
+        }));
+        assert_eq!(invalid.code, ErrorCode::InvalidArgument);
         assert_eq!(
-            probe_model("", Some("candidate-model".to_string())).expect("candidate"),
-            "candidate-model"
+            invalid.details.unwrap().get("field"),
+            Some(&crate::error::DetailValue::Text("label".to_string()))
         );
-        assert_eq!(
-            probe_model("   ", Some("candidate-model".to_string())).expect("candidate"),
-            "candidate-model"
-        );
+
+        let missing = settings_error(SettingsError::NotFound);
+        assert_eq!(missing.code, ErrorCode::NotFound);
+
+        let unconfigured = settings_error(SettingsError::NotConfigured("尚未配置供应商。"));
+        assert_eq!(unconfigured.code, ErrorCode::ProviderNotConfigured);
+
+        let keychain = settings_error(SettingsError::Keychain);
+        assert_eq!(keychain.code, ErrorCode::CredentialStoreUnavailable);
+
+        let conflict = settings_error(SettingsError::Storage(StorageError::Conflict("label")));
+        assert_eq!(conflict.code, ErrorCode::Conflict);
+
+        let internal = settings_error(SettingsError::Storage(StorageError::Sqlite(
+            "no such table: llm_providers at D:\\secret\\path".to_string(),
+        )));
+        assert_eq!(internal.code, ErrorCode::Internal);
+        assert!(!internal.message.contains("llm_providers"));
+        assert!(!internal.message.contains("secret"));
+        assert!(!internal.message.contains("D:"));
+    }
+
+    fn target(kind: crate::types::settings::LlmProviderKind) -> crate::settings::ResolvedTarget {
+        crate::settings::ResolvedTarget {
+            provider_id: "p".to_string(),
+            kind,
+            base_url: "https://api.example.test/v1".to_string(),
+            model: "m".to_string(),
+            key_account: "account".to_string(),
+            endpoint_matches: true,
+        }
     }
 
     #[test]
-    fn a_probe_without_a_candidate_falls_back_to_the_saved_model() {
-        assert_eq!(
-            probe_model(" saved-model ", None).expect("saved"),
-            "saved-model"
-        );
-        let missing = probe_model("", None).expect_err("no model");
-        assert_eq!(missing.code, ErrorCode::ProviderNotConfigured);
+    fn an_openai_provider_without_a_key_fails_closed() {
+        use crate::types::settings::LlmProviderKind;
+
+        let error = finish_request_config(target(LlmProviderKind::OpenaiCompatible), None)
+            .expect_err("missing key");
+        assert_eq!(error.code, ErrorCode::ProviderNotConfigured);
+
+        let config = finish_request_config(
+            target(LlmProviderKind::OpenaiCompatible),
+            Some(zeroize::Zeroizing::new("secret".to_string())),
+        )
+        .expect("key");
+        assert_eq!(config.model, "m");
+
+        // Ollama is local and may run without a key.
+        finish_request_config(target(LlmProviderKind::Ollama), None).expect("ollama");
     }
 
     #[test]
-    fn a_run_still_requires_a_saved_model() {
-        // Only the model-free callers (discovery and probe overrides) are
-        // relaxed; a run without any model must keep failing closed.
-        assert_eq!(require_model("saved-model").expect("saved"), "saved-model");
-        assert_eq!(
-            require_model(" ").expect_err("missing").code,
-            ErrorCode::ProviderNotConfigured
-        );
+    fn an_unusable_stored_endpoint_fails_closed() {
+        use crate::types::settings::LlmProviderKind;
+
+        let mut invalid = target(LlmProviderKind::Ollama);
+        invalid.base_url = "http://remote.example.test".to_string();
+        let error = finish_request_config(invalid, None).expect_err("plain http");
+        assert_eq!(error.code, ErrorCode::ProviderNotConfigured);
     }
 
     #[test]

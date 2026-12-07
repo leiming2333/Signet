@@ -6,7 +6,35 @@
 
 > 当前仓库只有 `0.2.0` 一个版本线，且尚未发布正式 tag。`0.1.x` 是改名前的 **SSHAI**，identifier 为 `com.sshai.app`。
 
-## [未发布]
+## [0.3.0] - 2026-12-07
+
+### 新增
+
+- **多供应商与模型清单（契约 v2.0，破坏性变更）**：设置页最多可保存 20 个模型供应商，每个供应商有自己的名称、协议、Base URL、API Key 与模型清单；另有一个默认「供应商 + 模型」选择。模型清单可手动增删，也可从提供方查询后逐个或全部导入，只有清单中的模型能被发送或自检。
+- 新增 6 个命令：`settings_create_provider` / `settings_update_provider` / `settings_delete_provider` / `settings_set_provider_api_key` / `settings_clear_provider_api_key` / `settings_update_provider_models`；移除 `settings_set_api_key` / `settings_clear_api_key`。`AppSettings.llm` 改为 `LlmSettings`（`providers` / `defaultProviderId` / `defaultModel`），`ai_send_message`、`settings_test_llm`、`settings_list_models` 增加 `providerId`。命令总数 39 → 43。
+- 数据库 schema v4 新增 `llm_providers` 与 `llm_provider_models`；v3 的单组设置一次性迁移为一个供应商 + 单模型清单，旧钥匙串账户 `llm-api-key-v1` 由迁移出的供应商继续使用。schema 升级与数据搬移在同一事务内，失败会保留 v3 版本号与旧行以便重试；v4 库只有在某个供应商仍引用该账户时才复制旧密钥，删除迁移出的供应商后，下次启动不会把密钥重新复制回来。
+- 每个供应商的 API Key 使用独立钥匙串账户，并与保存时的 `baseUrl` 绑定；改协议或地址后显示「未配置」，需重新提交。删除供应商会同时删除模型清单与钥匙串条目。
+- 设置页新增供应商模板（Ollama / OpenAI / DeepSeek / OpenRouter / 自定义）、模型清单编辑、发现结果导入、逐模型自检与默认模型选择；工作区模型选择器改为按供应商分组的「已保存模型」列表，选择只作用于本会话，「设为默认」才写回设置。
+- 新增 `src/lib/settings/provider-templates.ts` 取代 `model-presets.ts`；mock 同步实现供应商、模型清单、端点绑定与发现规则。
+
+### 修复
+
+- **API Key 与端点绑定（v1.9）**：修改 `baseUrl` 后不再把已保存的 Key 发给新主机。保存 Key 时记录当时的端点，`baseUrl` 变化即清除绑定，`apiKeyConfigured` 由「钥匙串有 Key」且「端点匹配」共同派生，用户必须重新提交。
+- **capability 收窄到最小集合**：`core:default` 带有 `core:event:allow-emit` / `allow-emit-to` 与 `core:webview:allow-internal-toggle-devtools`，现改为只保留 `core:event:allow-listen` / `allow-unlisten`，并由契约测试钉住。
+- **AI 事件顺序守卫接进 real 通道**：去重、丢弃乱序与 `runFinished` 唯一此前只在 mock 生效，real 通道是裸通道；重复帧会重复追加文本、第二个 `runFinished` 会关掉进行中的 run。
+- **事件监听按当前会话过滤**：`session-status` / `terminal-closed` 不比对 `sessionId`，其他会话断线会清空当前工作区。
+- **离开工作区不再遗留会话与运行**：卸载时取消进行中的 run 并释放通道；连接页「返回主机」改走与已连接视图相同的退出路径，不再跳过 `session_close`。
+- **策略漏判命令替换**：双引号内的 `$(...)` / 反引号、`>(cmd)` / `< <(cmd)` 进程替换此前被当作普通文本，导致 `echo "$(rm -rf /home/user)"` 被评为低危并开放「本对话同类」授权。现在这类语法一律 fail-closed 到 high，且不提供范围授权。
+- **重定向目标不参与风险与范围键**：`echo ok > ~/.ssh/authorized_keys`、`cp evil ~/.bashrc` 此前是「中危 + 可授权」，且 scope 键只由命令名派生，可在 `/tmp` 上批一次后复用于写入登录凭据。现在持久化路径（`~/.ssh`、shell 启动文件、crontab spool、systemd/autostart、`/root`、`~/.config`、`~/.local/bin`）一律 high 且不可授权，`targetFamily` 改由写目标派生。
+- **`2>&1` 被误判为写文件**：`ls -l 2>&1` 此前会带上 `WriteFile` 并升到中危；现在 fd 复制与关闭不计为写入。
+- **审计锚点可被下一次追加倒退**：`append` 无条件覆盖 `audit.head`，尾部被删后只要再写一条正常记录，锚点就被改写成更小的 `seq`，`verify` 恢复 `valid: true`，截断证据永久消失。现在 `append` 在写入前比对锚点，锚点超前或非空账本缺锚点时返回 `AuditError::Truncated` 并停止写入；`reconcile_head` 不再为「有行无锚点」重建。
+- **启动日志静默失效**：`LOCALAPPDATA` 为空时 `startup_log_path` 返回 `None`，启动日志与 panic hook 随之失效（正是该代码要覆盖的场景），并使对应测试在缺少该变量的环境里 panic。现在回退到 `%USERPROFILE%\AppData\Local`，macOS / Linux 同样忽略空值。
+
+### 其他
+
+- `tsconfig.node.json` 通过 `references` 接入构建，`vite.config.ts` 首次参与类型检查（产物写入 `node_modules/.tmp`，不污染源码树）
+- 契约中审计分页上限的两处矛盾统一为 1–200，mock 从 100 改为 200
+- 设置页 API Key 输入 `maxLength` 从 8192 改为 4096，与后端上限一致
 
 ### 待完成
 

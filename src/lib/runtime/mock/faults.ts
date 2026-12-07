@@ -4,6 +4,12 @@ export type MockFaults = {
   hostKey: "normal" | "unknown" | "changed";
   proposal: "low" | "medium" | "high" | "critical" | "unknown";
   model: "none" | "providerRateLimited" | "providerUnavailable" | "providerAuthFailed";
+  /**
+   * Simulates the OS keychain rejecting a write. Without it the
+   * `credentialStoreUnavailable` recovery path — the one that tells the user to
+   * fall back to "this session only" — was never exercised by any test.
+   */
+  credentialStore: "available" | "unavailable";
   confirmationUnavailable: boolean;
   auditUnavailable: boolean;
   auditKeyUnavailable: boolean;
@@ -17,6 +23,7 @@ export function createFaults() {
     hostKey: "normal",
     proposal: "medium",
     model: "none",
+    credentialStore: "available",
     confirmationUnavailable: false,
     auditUnavailable: false,
     auditKeyUnavailable: false,

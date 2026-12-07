@@ -1,34 +1,44 @@
-//! LLM provider settings (`contract.md` §5.5).
+//! LLM provider settings (`contract.md` §5.5, v2.0).
 //!
 //! Non-secret values are stored in SQLite; the API key lives **only** in the OS
-//! keychain. `AppSettings` therefore exposes `apiKeyConfigured: bool` and never
+//! keychain. `LlmProvider` therefore exposes `apiKeyConfigured: bool` and never
 //! the key itself.
 //!
 //! Validation rules come from contract §6.6: `baseUrl` is `http://` or
 //! `https://`, non-local hosts must use HTTPS, and credentials or secret-like
 //! query parameters are rejected outright.
+//!
+//! Model names are strict (v2.0): a model can only be sent or tested when it is
+//! in the provider's saved list. Discovery results are imported explicitly and
+//! never become runnable on their own.
+
+use std::collections::HashMap;
 
 use rusqlite::Connection;
 
+use crate::credentials::{self, LlmKeyError};
 use crate::storage;
+use crate::storage::providers::ProviderRow;
 use crate::types::settings::{
-    AppSettings, AuditKeyStatus, LlmModelCatalog, LlmModelSource, LlmProvider, LlmSettings,
-    LlmSettingsInput,
+    AppSettings, AuditKeyStatus, LlmDefaultInput, LlmModelCatalog, LlmModelSource, LlmProvider,
+    LlmProviderInput, LlmProviderKind, LlmSettings,
 };
 
-const KEY_PROVIDER: &str = "llm.provider";
-const KEY_BASE_URL: &str = "llm.base_url";
-const KEY_MODEL: &str = "llm.model";
+const KEY_DEFAULT_PROVIDER: &str = "llm.default_provider_id";
+const KEY_DEFAULT_MODEL: &str = "llm.default_model";
 
 /// Local Ollama default. No model default: inventing one would claim a model the
 /// user may not have pulled.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
-pub const DEFAULT_MODEL: &str = "";
 
+const MAX_LABEL: usize = 64;
 const MAX_BASE_URL: usize = 2048;
 const MAX_MODEL: usize = 128;
-/// Bound on the advertised model list (`contract.md` §5.5, v1.5).
-const MAX_MODELS: usize = 500;
+/// Bound on one saved model list (`contract.md` §5.5, v2.0).
+pub const MAX_MODELS: usize = 500;
+/// Bound on saved providers. Small enough that the settings page stays a list,
+/// large enough for every template plus a few self-hosted endpoints.
+pub const MAX_PROVIDERS: usize = 20;
 
 /// Field-level validation failure mapped to `invalidArgument` with `field`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,79 +53,469 @@ impl FieldError {
     }
 }
 
-/// Reads the stored LLM settings, falling back to defaults for missing rows.
-pub fn load_llm(connection: &Connection) -> Result<LlmSettings, storage::StorageError> {
-    let provider = storage::settings::get(connection, KEY_PROVIDER)?
-        .and_then(|value| serde_json::from_value(serde_json::Value::String(value)).ok())
-        .unwrap_or(LlmProvider::Ollama);
-    let base_url = storage::settings::get(connection, KEY_BASE_URL)?
-        .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
-    let model =
-        storage::settings::get(connection, KEY_MODEL)?.unwrap_or_else(|| DEFAULT_MODEL.to_string());
-
-    Ok(LlmSettings {
-        provider,
-        base_url,
-        model,
-        // Filled by the caller, which owns the keychain check.
-        api_key_configured: false,
-    })
-}
-
-/// Validates and persists one edit. Nothing is written when validation fails.
-pub fn update_llm(
-    connection: &Connection,
-    input: &LlmSettingsInput,
-) -> Result<LlmSettings, UpdateError> {
-    validate_llm(input).map_err(UpdateError::Invalid)?;
-
-    let provider = serde_json::to_value(input.provider)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_string))
-        .unwrap_or_else(|| "ollama".to_string());
-
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|error| UpdateError::Storage(error.into()))?;
-    storage::settings::set(&transaction, KEY_PROVIDER, &provider).map_err(UpdateError::Storage)?;
-    storage::settings::set(&transaction, KEY_BASE_URL, input.base_url.trim())
-        .map_err(UpdateError::Storage)?;
-    storage::settings::set(&transaction, KEY_MODEL, input.model.trim())
-        .map_err(UpdateError::Storage)?;
-    transaction
-        .commit()
-        .map_err(|error| UpdateError::Storage(error.into()))?;
-
-    load_llm(connection).map_err(UpdateError::Storage)
-}
-
+/// Settings-layer failure. The command layer maps each variant to one contract
+/// error code; SQLite text never crosses IPC.
 #[derive(Debug)]
-pub enum UpdateError {
+pub enum SettingsError {
     Invalid(FieldError),
-    /// Kept for diagnostics; the command layer only needs "storage failed".
-    Storage(#[allow(dead_code)] storage::StorageError),
+    NotFound,
+    /// A saved or default provider/model is missing or unusable.
+    NotConfigured(&'static str),
+    Storage(storage::StorageError),
+    /// The OS keychain could not be read or written.
+    Keychain,
 }
 
-impl std::fmt::Display for UpdateError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Invalid(error) => formatter.write_str(error.message),
-            Self::Storage(_) => formatter.write_str("settings storage unavailable"),
-        }
+impl From<storage::StorageError> for SettingsError {
+    fn from(error: storage::StorageError) -> Self {
+        Self::Storage(error)
     }
 }
 
-/// Validates the editable fields. Pure, so the rules are unit-tested directly.
-pub fn validate_llm(input: &LlmSettingsInput) -> Result<(), FieldError> {
-    validate_base_url(&input.base_url)?;
-    validate_model(&input.model)
+/// The provider and model one run or probe will use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTarget {
+    pub provider_id: String,
+    pub kind: LlmProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub key_account: String,
+    /// The stored key belongs to this exact endpoint.
+    pub endpoint_matches: bool,
 }
 
-/// Model-name rules (`contract.md` §6.6), shared by the settings command, the
-/// per-run override and the self-test.
+/// Rows read together so the snapshot can fill `models` and check endpoints
+/// without a second query per provider.
+type SettingsRows = (LlmSettings, Vec<ProviderRow>, HashMap<String, Vec<String>>);
+
+fn read_rows(connection: &Connection) -> Result<SettingsRows, storage::StorageError> {
+    let rows = storage::providers::list(connection)?;
+    let grouped = storage::providers::all_models(connection)?;
+
+    let mut providers = Vec::with_capacity(rows.len());
+    for row in &rows {
+        providers.push(LlmProvider {
+            provider_id: row.provider_id.clone(),
+            label: row.label.clone(),
+            kind: row.kind,
+            base_url: row.base_url.clone(),
+            // Filled by the caller that owns the keychain check.
+            api_key_configured: false,
+            models: grouped.get(&row.provider_id).cloned().unwrap_or_default(),
+            created_at: row.created_at.clone(),
+            updated_at: row.updated_at.clone(),
+        });
+    }
+
+    let stored_provider = storage::settings::get(connection, KEY_DEFAULT_PROVIDER)?;
+    let stored_model = storage::settings::get(connection, KEY_DEFAULT_MODEL)?.unwrap_or_default();
+    let default_provider_id = stored_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .filter(|value| rows.iter().any(|row| row.provider_id == *value))
+        .map(str::to_string);
+
+    // A default that no longer points at an existing provider or model is
+    // reported as unset rather than as a runnable choice. The write paths reject
+    // such edits; this only guards against an out-of-band database change.
+    let default_model = match default_provider_id.as_deref() {
+        Some(provider_id) => {
+            let models = grouped.get(provider_id);
+            if !stored_model.is_empty()
+                && models
+                    .map(|models| models.iter().any(|model| model == &stored_model))
+                    .unwrap_or(false)
+            {
+                stored_model
+            } else {
+                String::new()
+            }
+        }
+        None => String::new(),
+    };
+
+    Ok((
+        LlmSettings {
+            providers,
+            default_provider_id,
+            default_model,
+        },
+        rows,
+        grouped,
+    ))
+}
+
+/// Reads the stored LLM settings. `apiKeyConfigured` is always false here; only
+/// [`snapshot`] may consult the keychain.
+pub fn load_llm(connection: &Connection) -> Result<LlmSettings, storage::StorageError> {
+    Ok(read_rows(connection)?.0)
+}
+
+/// Builds the IPC snapshot. `key_configured` is injected so tests never touch
+/// the real keychain.
 ///
-/// Callers that accept an optional override trim first and only call this for a
-/// non-empty value; an empty default is reported by the config resolver instead.
+/// `apiKeyConfigured` is the keychain answer **and** the endpoint binding: a key
+/// stored for a different `baseUrl` is not usable, so the UI asks for it again
+/// instead of letting it be sent to a new host.
+pub fn snapshot<F>(
+    connection: &Connection,
+    audit_key_status: AuditKeyStatus,
+    key_configured: F,
+) -> Result<AppSettings, SettingsError>
+where
+    F: Fn(&str) -> Result<bool, ()>,
+{
+    let (mut llm, rows, grouped) = read_rows(connection)?;
+    for (provider, row) in llm.providers.iter_mut().zip(rows.iter()) {
+        let stored = key_configured(&row.key_account).map_err(|_| SettingsError::Keychain)?;
+        provider.api_key_configured = stored && endpoint_matches(row);
+        provider.models = grouped.get(&row.provider_id).cloned().unwrap_or_default();
+    }
+    Ok(AppSettings {
+        llm,
+        policy_version: crate::policy::POLICY_VERSION.to_string(),
+        audit_key_status,
+    })
+}
+
+fn endpoint_matches(row: &ProviderRow) -> bool {
+    let recorded = row.api_key_endpoint.trim();
+    !recorded.is_empty() && recorded == row.base_url.trim()
+}
+
+fn find_row(connection: &Connection, provider_id: &str) -> Result<ProviderRow, SettingsError> {
+    storage::providers::get(connection, provider_id)?.ok_or(SettingsError::NotFound)
+}
+
+/// Validates one provider edit. Pure, so the rules are unit-tested directly.
+pub fn validate_provider(input: &LlmProviderInput) -> Result<(), FieldError> {
+    let label = input.label.trim();
+    if label.is_empty() {
+        return Err(FieldError::new("label", "请填写供应商名称。"));
+    }
+    if label.chars().count() > MAX_LABEL {
+        return Err(FieldError::new("label", "供应商名称过长。"));
+    }
+    if label.chars().any(char::is_control) {
+        return Err(FieldError::new("label", "供应商名称包含控制字符。"));
+    }
+    validate_base_url(&input.base_url)
+}
+
+/// Adds one provider. The default selection is intentionally untouched: a new
+/// provider must not silently take over a working configuration.
+pub fn create_provider(
+    connection: &Connection,
+    input: &LlmProviderInput,
+) -> Result<LlmSettings, SettingsError> {
+    validate_provider(input).map_err(SettingsError::Invalid)?;
+    if storage::providers::count(connection)? >= MAX_PROVIDERS {
+        return Err(SettingsError::Invalid(FieldError::new(
+            "providers",
+            "供应商数量已达上限。",
+        )));
+    }
+    storage::providers::create(connection, input)?;
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Updates provider metadata. Changing the protocol or address drops the
+/// key-to-endpoint binding; the keychain entry itself is untouched.
+pub fn update_provider(
+    connection: &Connection,
+    provider_id: &str,
+    input: &LlmProviderInput,
+) -> Result<LlmSettings, SettingsError> {
+    validate_provider(input).map_err(SettingsError::Invalid)?;
+    let existing = find_row(connection, provider_id)?;
+    let clear_binding =
+        existing.kind != input.kind || existing.base_url.trim() != input.base_url.trim();
+    storage::providers::update(connection, provider_id, input, clear_binding)?
+        .ok_or(SettingsError::NotFound)?;
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Deletes one provider, its models and its keychain entry.
+///
+/// If the key cannot be removed the delete fails: leaving a secret behind for a
+/// provider that no longer exists would make it unreachable and un-clearable.
+pub fn delete_provider(
+    connection: &Connection,
+    provider_id: &str,
+) -> Result<LlmSettings, SettingsError> {
+    let row = find_row(connection, provider_id)?;
+    credentials::clear_llm_api_key(&row.key_account).map_err(|_| SettingsError::Keychain)?;
+
+    if !storage::providers::delete(connection, provider_id)? {
+        return Err(SettingsError::NotFound);
+    }
+
+    let current = load_llm(connection)?;
+    if current.default_provider_id.as_deref() == Some(provider_id) {
+        storage::settings::set(connection, KEY_DEFAULT_PROVIDER, "")?;
+        storage::settings::set(connection, KEY_DEFAULT_MODEL, "")?;
+    }
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Stores one API key and binds it to the provider's current endpoint.
+pub fn set_provider_api_key(
+    connection: &Connection,
+    provider_id: &str,
+    api_key: &str,
+) -> Result<LlmSettings, SettingsError> {
+    let row = find_row(connection, provider_id)?;
+    match credentials::set_llm_api_key(&row.key_account, api_key) {
+        Ok(()) => {}
+        Err(LlmKeyError::InvalidLength) => {
+            return Err(SettingsError::Invalid(FieldError::new(
+                "apiKey",
+                "API Key 不能为空或过长。",
+            )))
+        }
+        Err(LlmKeyError::Unavailable) => return Err(SettingsError::Keychain),
+    }
+
+    if let Err(error) =
+        storage::providers::set_api_key_endpoint(connection, provider_id, &row.base_url)
+    {
+        // Never leave a stored key without its endpoint binding: an unbound key
+        // would become usable again when the address moved back.
+        let _ = credentials::clear_llm_api_key(&row.key_account);
+        return Err(SettingsError::Storage(error));
+    }
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Removes one provider's API key. Idempotent.
+pub fn clear_provider_api_key(
+    connection: &Connection,
+    provider_id: &str,
+) -> Result<LlmSettings, SettingsError> {
+    let row = find_row(connection, provider_id)?;
+    credentials::clear_llm_api_key(&row.key_account).map_err(|_| SettingsError::Keychain)?;
+    storage::providers::set_api_key_endpoint(connection, provider_id, "")?;
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Replaces one provider's model list.
+///
+/// The current default model is protected: removing it would leave a default
+/// that cannot be sent, so the edit is rejected until the user picks another
+/// default.
+pub fn update_provider_models(
+    connection: &Connection,
+    provider_id: &str,
+    models: &[String],
+) -> Result<LlmSettings, SettingsError> {
+    let row = find_row(connection, provider_id)?;
+    let normalised = normalise_models(models);
+    let current = load_llm(connection)?;
+    if current.default_provider_id.as_deref() == Some(provider_id)
+        && !current.default_model.is_empty()
+        && !normalised
+            .iter()
+            .any(|model| model == &current.default_model)
+    {
+        return Err(SettingsError::Invalid(FieldError::new(
+            "models",
+            "模型清单必须包含当前默认模型，请先更换默认模型。",
+        )));
+    }
+    storage::providers::replace_models(connection, &row.provider_id, &normalised)?;
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Sets the default provider and model. Both must already be saved together.
+pub fn update_default(
+    connection: &Connection,
+    input: &LlmDefaultInput,
+) -> Result<LlmSettings, SettingsError> {
+    validate_model(&input.default_model).map_err(SettingsError::Invalid)?;
+    let row = find_row(connection, &input.default_provider_id)?;
+    let model = input.default_model.trim();
+    let models = storage::providers::models(connection, &row.provider_id)?;
+    if !models.iter().any(|candidate| candidate == model) {
+        return Err(SettingsError::Invalid(FieldError::new(
+            "defaultModel",
+            "该模型不在供应商的模型清单中。",
+        )));
+    }
+
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| SettingsError::Storage(error.into()))?;
+    storage::settings::set(&transaction, KEY_DEFAULT_PROVIDER, &row.provider_id)?;
+    storage::settings::set(&transaction, KEY_DEFAULT_MODEL, model)?;
+    transaction
+        .commit()
+        .map_err(|error| SettingsError::Storage(error.into()))?;
+    load_llm(connection).map_err(SettingsError::Storage)
+}
+
+/// Resolves the provider + model pair for one AI run (`contract.md` §6.4, v2.0).
+///
+/// `providerId` and `model` are a pair: sending only one is ambiguous and is
+/// rejected instead of guessing the other half. Both absent means "use the
+/// saved default". A model must belong to the provider's saved list.
+pub fn resolve_target(
+    connection: &Connection,
+    provider_id: Option<&str>,
+    model: Option<&str>,
+) -> Result<ResolvedTarget, SettingsError> {
+    let settings = load_llm(connection)?;
+    let requested_provider = provider_id.map(str::trim).filter(|value| !value.is_empty());
+    let requested_model = model.map(str::trim).filter(|value| !value.is_empty());
+
+    if requested_provider.is_some() && requested_model.is_none() {
+        return Err(SettingsError::Invalid(FieldError::new(
+            "model",
+            "选择供应商时必须同时指定模型。",
+        )));
+    }
+    if requested_model.is_some() && requested_provider.is_none() {
+        // A model alone means "this model on the default provider"; that is the
+        // pre-v2 behaviour and stays useful for the workspace picker.
+        if settings.default_provider_id.is_none() {
+            return Err(SettingsError::NotConfigured(
+                "尚未配置模型供应商，请前往设置添加。",
+            ));
+        }
+    }
+
+    let provider_id = match requested_provider {
+        Some(value) => value.to_string(),
+        None => settings
+            .default_provider_id
+            .clone()
+            .ok_or(SettingsError::NotConfigured(
+                "尚未配置模型供应商，请前往设置添加。",
+            ))?,
+    };
+    let row = find_row(connection, &provider_id)?;
+
+    let model = match requested_model {
+        Some(value) => {
+            validate_model(value).map_err(SettingsError::Invalid)?;
+            value.to_string()
+        }
+        None => {
+            let default = settings.default_model.trim();
+            if default.is_empty() {
+                return Err(SettingsError::NotConfigured(
+                    "尚未配置默认模型，请前往设置填写。",
+                ));
+            }
+            default.to_string()
+        }
+    };
+
+    let models = storage::providers::models(connection, &row.provider_id)?;
+    if !models.iter().any(|candidate| candidate == &model) {
+        return Err(SettingsError::Invalid(FieldError::new(
+            "model",
+            "该模型不在供应商的模型清单中。",
+        )));
+    }
+
+    let endpoint_matches = endpoint_matches(&row);
+    Ok(ResolvedTarget {
+        provider_id: row.provider_id,
+        kind: row.kind,
+        base_url: row.base_url,
+        model,
+        endpoint_matches,
+        key_account: row.key_account,
+    })
+}
+
+/// Resolves a provider for model discovery, before any model is saved.
+///
+/// The returned target has an empty `model`; only the endpoint and key account
+/// are meaningful.
+pub fn provider_endpoint(
+    connection: &Connection,
+    provider_id: &str,
+) -> Result<ResolvedTarget, SettingsError> {
+    let row = find_row(connection, provider_id)?;
+    let endpoint_matches = endpoint_matches(&row);
+    Ok(ResolvedTarget {
+        provider_id: row.provider_id,
+        kind: row.kind,
+        base_url: row.base_url,
+        model: String::new(),
+        endpoint_matches,
+        key_account: row.key_account,
+    })
+}
+
+/// Picks the model for a self-test (`contract.md` §6.6, v2.0).
+///
+/// An explicit candidate must be in the saved list. Without one the saved default
+/// is used when this provider is the default provider; a provider with exactly
+/// one model uses that model; anything else asks the caller to choose.
+pub fn resolve_probe_target(
+    connection: &Connection,
+    provider_id: &str,
+    model: Option<&str>,
+) -> Result<ResolvedTarget, SettingsError> {
+    let row = find_row(connection, provider_id)?;
+    let models = storage::providers::models(connection, &row.provider_id)?;
+    let settings = load_llm(connection)?;
+
+    let candidate = match model.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => {
+            validate_model(value).map_err(SettingsError::Invalid)?;
+            value.to_string()
+        }
+        None => {
+            let default = settings.default_model.trim().to_string();
+            if settings.default_provider_id.as_deref() == Some(row.provider_id.as_str())
+                && models.iter().any(|model| model == &default)
+            {
+                default
+            } else if models.len() == 1 {
+                models[0].clone()
+            } else {
+                return Err(SettingsError::NotConfigured(
+                    "请选择要测试的模型（先保存模型清单）。",
+                ));
+            }
+        }
+    };
+
+    if !models.iter().any(|model| model == &candidate) {
+        return Err(SettingsError::Invalid(FieldError::new(
+            "model",
+            "该模型不在供应商的模型清单中。",
+        )));
+    }
+
+    let endpoint_matches = endpoint_matches(&row);
+    Ok(ResolvedTarget {
+        provider_id: row.provider_id,
+        kind: row.kind,
+        base_url: row.base_url,
+        model: candidate,
+        endpoint_matches,
+        key_account: row.key_account,
+    })
+}
+
+/// Reads the stored key for one target. A key bound to another endpoint is not
+/// returned at all, so it cannot be sent to the current one.
+pub fn target_api_key(
+    target: &ResolvedTarget,
+) -> Result<Option<zeroize::Zeroizing<String>>, SettingsError> {
+    if !target.endpoint_matches {
+        return Ok(None);
+    }
+    credentials::llm_api_key(&target.key_account).map_err(|_| SettingsError::Keychain)
+}
+
+/// Model-name rules (`contract.md` §6.6), shared by settings, the run resolver
+/// and the self-test.
 pub fn validate_model(model: &str) -> Result<(), FieldError> {
     let model = model.trim();
     if model.is_empty() {
@@ -128,23 +528,6 @@ pub fn validate_model(model: &str) -> Result<(), FieldError> {
         return Err(FieldError::new("model", "模型名称包含控制字符。"));
     }
     Ok(())
-}
-
-/// Normalises an optional per-run model override (`contract.md` §6.6, v1.5).
-///
-/// An empty or whitespace-only value means "use the saved default", so it is not
-/// a validation error. A present value is validated with the same rules as the
-/// settings page and returned trimmed.
-pub fn resolve_model_override(model: Option<&str>) -> Result<Option<String>, FieldError> {
-    let Some(raw) = model else {
-        return Ok(None);
-    };
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    validate_model(trimmed)?;
-    Ok(Some(trimmed.to_string()))
 }
 
 /// `baseUrl` rules from contract §6.6.
@@ -223,28 +606,12 @@ fn split_scheme(value: &str) -> Option<(&'static str, &str)> {
     None
 }
 
-/// Builds the IPC snapshot. `audit_key_status` comes from the caller because it
-/// depends on keychain availability at startup.
-pub fn snapshot(
-    connection: &Connection,
-    api_key_configured: bool,
-    audit_key_status: AuditKeyStatus,
-) -> Result<AppSettings, storage::StorageError> {
-    let mut llm = load_llm(connection)?;
-    llm.api_key_configured = api_key_configured;
-    Ok(AppSettings {
-        llm,
-        policy_version: crate::policy::POLICY_VERSION.to_string(),
-        audit_key_status,
-    })
-}
-
-/// Normalises a provider-reported model list (`contract.md` §5.5, v1.5).
+/// Normalises a provider-reported model list (`contract.md` §5.5).
 ///
 /// Provider output is untrusted: entries may repeat, arrive unsorted, carry
 /// control characters, exceed the model-name bound or number in the thousands.
 /// Only identifiers that would themselves be acceptable model names are kept, so
-/// the UI can never offer a value `settings_update_llm` would reject.
+/// the UI can never offer a value the backend would reject.
 pub fn normalise_models<I, S>(raw: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
@@ -288,12 +655,39 @@ mod tests {
     use super::*;
     use crate::storage::open_in_memory;
 
-    fn input(provider: LlmProvider, base_url: &str, model: &str) -> LlmSettingsInput {
-        LlmSettingsInput {
-            provider,
+    fn provider(label: &str, base_url: &str) -> LlmProviderInput {
+        LlmProviderInput {
+            label: label.to_string(),
+            kind: LlmProviderKind::Ollama,
             base_url: base_url.to_string(),
-            model: model.to_string(),
         }
+    }
+
+    fn create_with_models(
+        connection: &Connection,
+        label: &str,
+        base_url: &str,
+        models: &[&str],
+    ) -> String {
+        create_provider(connection, &provider(label, base_url)).expect("create");
+        let settings = load_llm(connection).expect("load");
+        let id = settings
+            .providers
+            .iter()
+            .find(|candidate| candidate.label == label)
+            .expect("provider")
+            .provider_id
+            .clone();
+        update_provider_models(
+            connection,
+            &id,
+            &models
+                .iter()
+                .map(|value| value.to_string())
+                .collect::<Vec<_>>(),
+        )
+        .expect("models");
+        id
     }
 
     #[test]
@@ -331,7 +725,6 @@ mod tests {
     fn secret_like_query_parameters_are_rejected() {
         assert!(validate_base_url("https://example.test/v1?api_key=abc").is_err());
         assert!(validate_base_url("https://example.test/v1?token=abc").is_err());
-        // A harmless query is allowed: the rule targets secret material.
         assert!(validate_base_url("https://example.test/v1?stream=true").is_ok());
     }
 
@@ -343,125 +736,294 @@ mod tests {
     }
 
     #[test]
-    fn a_model_name_is_required() {
-        let record = input(LlmProvider::Ollama, DEFAULT_BASE_URL, "  ");
+    fn a_new_database_has_no_provider_and_no_default() {
+        let connection = open_in_memory().expect("db");
+        let llm = load_llm(&connection).expect("load");
+        assert!(llm.providers.is_empty());
+        assert_eq!(llm.default_provider_id, None);
+        assert_eq!(llm.default_model, "");
+    }
+
+    #[test]
+    fn providers_are_created_sorted_and_without_touching_the_default() {
+        let connection = open_in_memory().expect("db");
+        create_with_models(&connection, "B", "https://b.example.test/v1", &["m2", "m1"]);
+        create_with_models(&connection, "A", "http://127.0.0.1:11434", &["qwen2.5"]);
+
+        let llm = load_llm(&connection).expect("load");
         assert_eq!(
-            validate_llm(&record).expect_err("blank model").field,
-            "model"
+            llm.providers
+                .iter()
+                .map(|provider| provider.label.as_str())
+                .collect::<Vec<_>>(),
+            vec!["B", "A"]
         );
-        let control = input(LlmProvider::Ollama, DEFAULT_BASE_URL, "bad\u{7}model");
-        assert!(validate_llm(&control).is_err());
-        assert!(validate_llm(&input(LlmProvider::Ollama, DEFAULT_BASE_URL, "qwen2.5")).is_ok());
+        assert_eq!(
+            llm.providers[0].models,
+            vec!["m1".to_string(), "m2".to_string()]
+        );
+        assert_eq!(llm.default_provider_id, None);
     }
 
     #[test]
-    fn defaults_are_ollama_local_without_a_model() {
+    fn labels_are_unique_case_insensitively() {
         let connection = open_in_memory().expect("db");
-        let llm = load_llm(&connection).expect("load");
-        assert_eq!(llm.provider, LlmProvider::Ollama);
-        assert_eq!(llm.base_url, DEFAULT_BASE_URL);
-        assert_eq!(llm.model, DEFAULT_MODEL);
-        assert!(!llm.api_key_configured);
+        create_provider(&connection, &provider("Work", "http://127.0.0.1:11434")).expect("first");
+        let error = create_provider(&connection, &provider("work", "http://127.0.0.1:11434"))
+            .expect_err("duplicate");
+        assert!(matches!(
+            error,
+            SettingsError::Storage(storage::StorageError::Conflict("label"))
+        ));
     }
 
     #[test]
-    fn updates_persist_and_are_trimmed() {
+    fn provider_count_is_bounded() {
         let connection = open_in_memory().expect("db");
-        update_llm(
+        for index in 0..MAX_PROVIDERS {
+            create_provider(
+                &connection,
+                &provider(
+                    &format!("p{index}"),
+                    &format!("http://127.0.0.1:{}", 11_000 + index),
+                ),
+            )
+            .expect("create");
+        }
+        let error = create_provider(&connection, &provider("extra", "http://127.0.0.1:12000"))
+            .expect_err("cap");
+        assert!(matches!(error, SettingsError::Invalid(field) if field.field == "providers"));
+    }
+
+    #[test]
+    fn updating_kind_or_address_clears_the_endpoint_binding() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m"]);
+        // Simulate a stored key binding without touching the keychain.
+        storage::providers::set_api_key_endpoint(&connection, &id, "http://127.0.0.1:11434")
+            .expect("bind");
+
+        update_provider(
             &connection,
-            &input(
-                LlmProvider::OpenaiCompatible,
-                " https://api.example.test/v1 ",
-                " gpt-4o-mini ",
-            ),
+            &id,
+            &LlmProviderInput {
+                label: "A".to_string(),
+                kind: LlmProviderKind::Ollama,
+                base_url: "https://remote.example.test/v1".to_string(),
+            },
         )
         .expect("update");
-
-        let llm = load_llm(&connection).expect("load");
-        assert_eq!(llm.provider, LlmProvider::OpenaiCompatible);
-        assert_eq!(llm.base_url, "https://api.example.test/v1");
-        assert_eq!(llm.model, "gpt-4o-mini");
+        let row = storage::providers::get(&connection, &id)
+            .expect("get")
+            .expect("row");
+        assert!(row.api_key_endpoint.is_empty());
     }
 
     #[test]
-    fn an_invalid_update_writes_nothing() {
+    fn updating_an_unknown_provider_is_not_found() {
         let connection = open_in_memory().expect("db");
-        update_llm(
+        let error = update_provider(
             &connection,
-            &input(LlmProvider::Ollama, DEFAULT_BASE_URL, "qwen2.5"),
+            "missing",
+            &provider("A", "http://127.0.0.1:11434"),
         )
-        .expect("update");
+        .expect_err("missing");
+        assert!(matches!(error, SettingsError::NotFound));
+    }
 
-        let rejected = update_llm(
+    #[test]
+    fn deleting_the_default_provider_clears_the_default() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m"]);
+        update_default(
             &connection,
-            &input(
-                LlmProvider::Ollama,
-                "http://remote.example.test",
-                "llama3.1",
-            ),
-        );
-        assert!(matches!(rejected, Err(UpdateError::Invalid(_))));
+            &LlmDefaultInput {
+                default_provider_id: id.clone(),
+                default_model: "m".to_string(),
+            },
+        )
+        .expect("default");
 
-        // The stored values are untouched.
+        delete_provider(&connection, &id).expect("delete");
         let llm = load_llm(&connection).expect("load");
-        assert_eq!(llm.base_url, DEFAULT_BASE_URL);
-        assert_eq!(llm.model, "qwen2.5");
+        assert!(llm.providers.is_empty());
+        assert_eq!(llm.default_provider_id, None);
+        assert_eq!(llm.default_model, "");
+    }
+
+    #[test]
+    fn model_lists_are_normalised_and_bounded() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(
+            &connection,
+            "A",
+            "http://127.0.0.1:11434",
+            &[" z ", "a", "z", "bad\u{7}name"],
+        );
+        assert_eq!(
+            storage::providers::models(&connection, &id).expect("models"),
+            vec!["a".to_string(), "z".to_string()]
+        );
+
+        let many: Vec<String> = (0..MAX_MODELS + 20)
+            .map(|index| format!("m{index:04}"))
+            .collect();
+        update_provider_models(&connection, &id, &many).expect("many");
+        assert_eq!(
+            storage::providers::models(&connection, &id)
+                .expect("models")
+                .len(),
+            MAX_MODELS
+        );
+    }
+
+    #[test]
+    fn a_default_model_must_belong_to_the_provider() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m"]);
+        let error = update_default(
+            &connection,
+            &LlmDefaultInput {
+                default_provider_id: id,
+                default_model: "other".to_string(),
+            },
+        )
+        .expect_err("not in list");
+        assert!(matches!(error, SettingsError::Invalid(field) if field.field == "defaultModel"));
+    }
+
+    #[test]
+    fn removing_the_current_default_model_is_rejected() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(
+            &connection,
+            "A",
+            "http://127.0.0.1:11434",
+            &["keep", "default"],
+        );
+        update_default(
+            &connection,
+            &LlmDefaultInput {
+                default_provider_id: id.clone(),
+                default_model: "default".to_string(),
+            },
+        )
+        .expect("default");
+
+        let error = update_provider_models(&connection, &id, &["keep".to_string()])
+            .expect_err("must keep default");
+        assert!(matches!(error, SettingsError::Invalid(field) if field.field == "models"));
+        // The rejected edit wrote nothing.
+        assert_eq!(
+            storage::providers::models(&connection, &id).expect("models"),
+            vec!["default".to_string(), "keep".to_string()]
+        );
+    }
+
+    #[test]
+    fn resolving_a_pair_requires_both_halves_and_membership() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m1", "m2"]);
+        update_default(
+            &connection,
+            &LlmDefaultInput {
+                default_provider_id: id.clone(),
+                default_model: "m1".to_string(),
+            },
+        )
+        .expect("default");
+
+        let target = resolve_target(&connection, Some(&id), Some("m2")).expect("pair");
+        assert_eq!(target.model, "m2");
+
+        let target = resolve_target(&connection, None, Some("m2")).expect("default provider");
+        assert_eq!(target.provider_id, id);
+
+        let missing_model =
+            resolve_target(&connection, Some(&id), None).expect_err("provider without model");
+        assert!(matches!(missing_model, SettingsError::Invalid(field) if field.field == "model"));
+
+        let unknown =
+            resolve_target(&connection, Some(&id), Some("nope")).expect_err("not in list");
+        assert!(matches!(unknown, SettingsError::Invalid(field) if field.field == "model"));
+
+        let default = resolve_target(&connection, None, None).expect("default pair");
+        assert_eq!(default.model, "m1");
+    }
+
+    #[test]
+    fn a_run_without_a_default_provider_is_not_configured() {
+        let connection = open_in_memory().expect("db");
+        let error = resolve_target(&connection, None, None).expect_err("no provider");
+        assert!(matches!(error, SettingsError::NotConfigured(_)));
+    }
+
+    #[test]
+    fn probing_without_a_candidate_uses_the_default_or_a_single_model() {
+        let connection = open_in_memory().expect("db");
+        let single = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["only"]);
+        assert_eq!(
+            resolve_probe_target(&connection, &single, None)
+                .expect("single")
+                .model,
+            "only"
+        );
+
+        let multi = create_with_models(&connection, "B", "https://b.example.test/v1", &["x", "y"]);
+        assert!(matches!(
+            resolve_probe_target(&connection, &multi, None).expect_err("ambiguous"),
+            SettingsError::NotConfigured(_)
+        ));
+        let chosen = resolve_probe_target(&connection, &multi, Some("y")).expect("candidate");
+        assert_eq!(chosen.model, "y");
+        assert!(resolve_probe_target(&connection, &multi, Some("z")).is_err());
+    }
+
+    #[test]
+    fn a_stale_default_is_not_reported_as_runnable() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m"]);
+        storage::settings::set(&connection, KEY_DEFAULT_PROVIDER, &id).expect("provider");
+        storage::settings::set(&connection, KEY_DEFAULT_MODEL, "gone").expect("model");
+
+        let llm = load_llm(&connection).expect("load");
+        assert_eq!(llm.default_provider_id.as_deref(), Some(id.as_str()));
+        assert_eq!(llm.default_model, "");
     }
 
     #[test]
     fn snapshot_reports_key_and_audit_state_without_secrets() {
         let connection = open_in_memory().expect("db");
-        let settings = snapshot(&connection, true, AuditKeyStatus::Available).expect("snapshot");
-        assert!(settings.llm.api_key_configured);
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m"]);
+        storage::providers::set_api_key_endpoint(&connection, &id, "http://127.0.0.1:11434")
+            .expect("bind");
+
+        let settings =
+            snapshot(&connection, AuditKeyStatus::Available, |_| Ok(true)).expect("snapshot");
+        assert!(settings.llm.providers[0].api_key_configured);
         assert_eq!(settings.audit_key_status, AuditKeyStatus::Available);
         assert_eq!(settings.policy_version, crate::policy::POLICY_VERSION);
-    }
 
-    // --- v1.5: per-run model override ---------------------------------------
-
-    #[test]
-    fn a_missing_or_blank_override_means_use_the_saved_model() {
-        assert_eq!(resolve_model_override(None).expect("none"), None);
-        assert_eq!(resolve_model_override(Some("")).expect("empty"), None);
-        assert_eq!(resolve_model_override(Some("   ")).expect("blank"), None);
-    }
-
-    #[test]
-    fn a_present_override_is_validated_and_trimmed() {
-        assert_eq!(
-            resolve_model_override(Some("  llama3.1:8b ")).expect("ok"),
-            Some("llama3.1:8b".to_string())
-        );
-        // Same rules as the settings page, so a run cannot bypass them.
-        let control = resolve_model_override(Some("bad\u{7}model")).expect_err("control");
-        assert_eq!(control.field, "model");
-        let oversized = resolve_model_override(Some(&"a".repeat(MAX_MODEL + 1))).expect_err("long");
-        assert_eq!(oversized.field, "model");
+        // A key stored for another endpoint must not be reported as usable.
+        storage::providers::set_api_key_endpoint(&connection, &id, "https://other.example.test")
+            .expect("other binding");
+        let settings =
+            snapshot(&connection, AuditKeyStatus::Available, |_| Ok(true)).expect("snapshot");
+        assert!(!settings.llm.providers[0].api_key_configured);
     }
 
     #[test]
-    fn an_override_is_never_persisted() {
+    fn snapshot_reports_keychain_failure_instead_of_guessing() {
         let connection = open_in_memory().expect("db");
-        update_llm(
-            &connection,
-            &input(LlmProvider::Ollama, DEFAULT_BASE_URL, "default-model"),
-        )
-        .expect("update");
-
-        // Resolving an override touches nothing; the stored default survives.
-        let resolved = resolve_model_override(Some("temporary-model")).expect("ok");
-        assert_eq!(resolved.as_deref(), Some("temporary-model"));
-        let llm = load_llm(&connection).expect("load");
-        assert_eq!(llm.model, "default-model");
+        create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m"]);
+        let error =
+            snapshot(&connection, AuditKeyStatus::Available, |_| Err(())).expect_err("keychain");
+        assert!(matches!(error, SettingsError::Keychain));
     }
-
-    // --- v1.5: model catalogue normalisation --------------------------------
 
     #[test]
     fn model_names_are_deduplicated_sorted_and_trimmed() {
         let models = normalise_models(vec!["  b ", "a", "b", "A", ""]);
-        // Sorting is byte-wise, so uppercase sorts before lowercase; the point is
-        // a stable order, not a locale-aware one.
         assert_eq!(
             models,
             vec!["A".to_string(), "a".to_string(), "b".to_string()]
@@ -470,8 +1032,6 @@ mod tests {
 
     #[test]
     fn unusable_model_names_are_dropped_from_the_catalogue() {
-        // A provider may advertise names the settings page would reject; offering
-        // them would produce a value that cannot be saved.
         let models = normalise_models(vec!["ok-model", "bad\u{7}name", &"x".repeat(MAX_MODEL + 1)]);
         assert_eq!(models, vec!["ok-model".to_string()]);
     }
@@ -490,7 +1050,6 @@ mod tests {
         assert!(failed.models.is_empty());
         assert_eq!(failed.source, LlmModelSource::Unavailable);
 
-        // A successful query that listed nothing is a different answer.
         let empty = model_catalog(Vec::<String>::new(), true);
         assert!(empty.models.is_empty());
         assert_eq!(empty.source, LlmModelSource::Provider);
