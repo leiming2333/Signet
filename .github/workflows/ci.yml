@@ -21,7 +21,7 @@ jobs:
     name: 前端 / 类型检查与测试
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
         with:
@@ -57,7 +57,7 @@ jobs:
     name: 安全红线 / 裸 invoke 与生成文件校验
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # AGENTS.md 安全红线 4：组件、store、测试里不允许出现裸 invoke("...")。
       # 契约清单测试已覆盖，这里额外做一次独立扫描，防止测试被跳过时漏放。
@@ -85,7 +85,7 @@ jobs:
       run:
         working-directory: src-tauri
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 取回前端产物
         uses: actions/download-artifact@v4
