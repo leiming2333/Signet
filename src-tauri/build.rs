@@ -18,6 +18,13 @@
 fn main() {
     tauri_build::build();
 
+    // Windows-only: the flag is an MSVC linker argument. Linux and macOS
+    // linkers treat it as a file path and fail with
+    // "cannot open /MANIFESTDEPENDENCY:...", which broke their release builds.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+
     // `cargo:rustc-link-arg` covers the library unit-test harness
     // (0xc0000139 happens there); `rustc-link-arg-tests` only covers
     // `[[test]]` targets, which this crate has none of. The switch is a no-op

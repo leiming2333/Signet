@@ -6,6 +6,12 @@ This file records notable changes to Signet. The format follows [Keep a Changelo
 
 > The repository currently has a single version line, `0.2.0`, and no release tag yet. `0.1.x` is **SSHAI** before the rename, with identifier `com.sshai.app`.
 
+## [0.3.1] - 2026-12-07
+
+### Fixed
+
+- **Linux / macOS release builds**: the Windows Common Controls linker argument in `build.rs` now only applies to Windows targets. It used to be passed unconditionally to `cc` / `clang`, whose Linux and macOS linkers treated it as a file path and failed the release link step.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

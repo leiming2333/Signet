@@ -1,7 +1,7 @@
 {
   "name": "signet",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Human-approved SSH workspace with an AI that can only propose",
   "license": "MIT",
   "type": "module",

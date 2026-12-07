@@ -6,6 +6,12 @@
 
 > 当前仓库只有 `0.2.0` 一个版本线，且尚未发布正式 tag。`0.1.x` 是改名前的 **SSHAI**，identifier 为 `com.sshai.app`。
 
+## [0.3.1] - 2026-12-07
+
+### 修复
+
+- **Linux / macOS 发布构建**：`build.rs` 的 Windows Common Controls 链接参数现在只在 Windows 目标生效。此前它被无条件传给 `cc` / `clang`，Linux 与 macOS 链接器把它当作文件路径，发布构建在链接阶段失败。
+
 ## [0.3.0] - 2026-12-07
 
 ### 新增
