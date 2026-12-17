@@ -26,6 +26,15 @@ updates:
           - "@types/node"
     commit-message:
       prefix: "chore(deps)"
+    ignore:
+      # typescript / vite / @vitejs/* 的大版本必须独立验证：TS 5→7（原生编译器
+      # 重写）与 Vite 7→8 混在 build group 里会让 CI 一次红掉，也定位不到回归来源。
+      - dependency-name: typescript
+        update-types: ["version-update:semver-major"]
+      - dependency-name: vite
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@vitejs/*"
+        update-types: ["version-update:semver-major"]
 
   # Rust 依赖：审批、审计与 SSH 传输是对版本敏感的路径，单周处理
   - package-ecosystem: cargo
@@ -45,6 +54,16 @@ updates:
       # russh / russh-sftp 共享同一连接，版本必须匹配。
       - dependency-name: russh
       - dependency-name: russh-sftp
+      # 审计哈希链与命令加密（contract.md §10）：sha2 / hkdf / hmac / aes-gcm
+      # 共用 digest / aead 的大版本，必须成组人工升级；拆开任何一项都会编译失败。
+      - dependency-name: aes-gcm
+        update-types: ["version-update:semver-major"]
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major"]
+      - dependency-name: hkdf
+        update-types: ["version-update:semver-major"]
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major"]
 
   # GitHub Actions
   - package-ecosystem: github-actions
