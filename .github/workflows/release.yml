@@ -37,7 +37,7 @@ jobs:
             args: --target universal-apple-darwin
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # Tauri v2 在 Linux 上链接 webkit2gtk 4.1 / GTK / appindicator。
       - name: 安装 Linux 桌面依赖
