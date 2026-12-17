@@ -1303,7 +1303,15 @@ fn first_positional_after(args: &[String], after: &str) -> Option<String> {
 fn hash_text(text: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(text.as_bytes());
-    format!("{:x}", hasher.finalize())
+    // digest 0.11 的 `Output` 是 hybrid-array，没有 `LowerHex` 实现，只能自己编码。
+    // 输出仍是 64 个小写十六进制字符，命令哈希格式不变。
+    let digest = hasher.finalize();
+    let mut output = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        use std::fmt::Write;
+        let _ = write!(output, "{byte:02x}");
+    }
+    output
 }
 
 // --- shell lexer ------------------------------------------------------------
