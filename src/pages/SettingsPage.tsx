@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   AppSettings,
+  AppUpdateInfo,
   AuditKeyStatus,
   LlmModelCatalog,
   LlmProvider,
@@ -34,22 +35,26 @@ const EMPTY_FORM: ProviderForm = {
   baseUrl: "",
 };
 
-function sameModels(left: string[], right: string[]): boolean {
-  if (left.length !== right.length) return false;
-  const a = [...left].sort();
-  const b = [...right].sort();
-  return a.every((value, index) => value === b[index]);
-}
+/** Backend bound on one provider's saved list (`contract.md` §6.6). */
+const MAX_MODELS = 500;
 
-function localError(field: "label" | "baseUrl" | "apiKey" | "model"): ErrorView {
+type ImportReport = {
+  /** Models that passed the self-test and were written to the saved list. */
+  imported: string[];
+  failed: { model: string; error: ErrorView }[];
+  /** The user stopped the batch before every candidate was probed. */
+  stopped: boolean;
+  /** False when probes passed but writing the list failed. */
+  saved: boolean;
+};
+
+function localError(field: "label" | "baseUrl" | "apiKey"): ErrorView {
   const recovery =
     field === "label"
       ? "请填写供应商名称。"
       : field === "baseUrl"
         ? "请填写接口根路径。"
-        : field === "apiKey"
-          ? "API Key 只在提交时一次性读取，不会保存到页面状态。"
-          : "请填写模型名称。";
+        : "API Key 只在提交时一次性读取，不会保存到页面状态。";
   return {
     title: "输入不符合要求",
     recovery,
@@ -61,19 +66,20 @@ function localError(field: "label" | "baseUrl" | "apiKey" | "model"): ErrorView 
 }
 
 /**
- * LLM settings page (contract v2.0).
+ * LLM settings page (contract v2.2).
  *
- * Models are managed per saved provider: a provider owns its endpoint, API key
- * and model list, and the chat can only use models from those lists. Discovery
- * results are imported explicitly; nothing becomes runnable on its own.
+ * Models are managed per saved provider and can only come from what the
+ * provider advertises: a discovered model is self-tested first and is written to
+ * the saved list only when the probe succeeds. Every list change goes straight
+ * to the backend, so there is no draft list and no free-text model entry.
  *
  * Security notes:
  * - the API key is a **single-shot** value: it lives in a ref + uncontrolled
  *   `<input type="password">`, never in React state or Zustand, and the DOM value
  *   is cleared after submit/cancel/unmount (AGENTS.md §4 rule 2);
  * - only `apiKeyConfigured: boolean` is ever read back, never the key;
- * - templates and model presets only fill the form — nothing contacts a provider
- *   until the user explicitly asks for discovery or a self-test.
+ * - templates only fill the form — nothing contacts a provider until the user
+ *   explicitly asks for discovery or a self-test.
  */
 export default function SettingsPage() {
   const runtimeStatus = useRuntimeStore((state) => state.status);
@@ -93,11 +99,17 @@ export default function SettingsPage() {
   const [form, setForm] = useState<ProviderForm>(EMPTY_FORM);
   const [busy, setBusy] = useState(false);
 
-  const [models, setModels] = useState<string[]>([]);
-  const [newModel, setNewModel] = useState("");
   const [modelNotice, setModelNotice] = useState<string | null>(null);
   const [catalog, setCatalog] = useState<LlmModelCatalog | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
+  /** Discovered models ticked for the next import. */
+  const [selected, setSelected] = useState<string[]>([]);
+  const [importing, setImporting] = useState<{
+    done: number;
+    total: number;
+    current: string;
+  } | null>(null);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [testingModel, setTestingModel] = useState<string | null>(null);
   const [testResult, setTestResult] = useState<{ model: string; result: LlmTestResult } | null>(null);
   const [testError, setTestError] = useState<{ model: string; error: ErrorView } | null>(null);
@@ -111,8 +123,15 @@ export default function SettingsPage() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<ErrorView | null>(null);
 
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateError, setUpdateError] = useState<ErrorView | null>(null);
+  const [openingRelease, setOpeningRelease] = useState(false);
+
   /** Uncontrolled one-shot secret. Never mirrored into React state. */
   const apiKeyRef = useRef<HTMLInputElement>(null);
+  /** Cooperative stop for a running import batch. */
+  const stopRef = useRef(false);
 
   const clearApiKeyInput = useCallback(() => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";
@@ -147,10 +166,10 @@ export default function SettingsPage() {
           ? { label: provider.label, kind: provider.kind, baseUrl: provider.baseUrl }
           : EMPTY_FORM,
       );
-      setModels(provider ? [...provider.models] : []);
-      setNewModel("");
       setModelNotice(null);
       setCatalog(null);
+      setSelected([]);
+      setImportReport(null);
       setTestResult(null);
       setTestError(null);
       clearApiKeyInput();
@@ -195,10 +214,11 @@ export default function SettingsPage() {
     (form.label.trim() !== provider.label ||
       form.kind !== provider.kind ||
       form.baseUrl.trim() !== provider.baseUrl);
-  const modelsDirty = !creating && provider !== null && !sameModels(models, provider.models);
+  // Model lists are never drafted: every change is written straight to the
+  // backend, so only provider fields can be lost by switching.
   const unsaved = creating
     ? form.label.trim() !== "" || form.baseUrl.trim() !== ""
-    : formDirty || modelsDirty;
+    : formDirty;
   const defaultDirty =
     settings !== null &&
     (defaultProviderId !== (settings.defaultProviderId ?? "") ||
@@ -210,7 +230,7 @@ export default function SettingsPage() {
 
   /** Runs a navigation action unless a draft would be lost. */
   const guarded = (run: () => void) => {
-    if (busy) return;
+    if (busy || importing) return;
     if (unsaved) {
       setLeaveIntent({ run });
       return;
@@ -223,10 +243,10 @@ export default function SettingsPage() {
     setSelectedId(null);
     setTemplateId(template.id);
     setForm({ label: template.label, kind: template.kind, baseUrl: template.baseUrl });
-    setModels([]);
-    setNewModel("");
     setModelNotice(null);
     setCatalog(null);
+    setSelected([]);
+    setImportReport(null);
     setTestResult(null);
     setTestError(null);
     clearApiKeyInput();
@@ -265,7 +285,7 @@ export default function SettingsPage() {
         const created =
           next.llm.providers.find((item) => !before.has(item.providerId)) ?? null;
         selectProviderFrom(next.llm, created?.providerId ?? null);
-        setNotice("供应商已添加。下一步：添加模型清单，OpenAI 兼容供应商还需要提交 API Key。");
+        setNotice("供应商已添加。下一步：从提供方获取模型并导入，OpenAI 兼容供应商还需要提交 API Key。");
       } else if (provider) {
         const next = await client.commands.settingsUpdateProvider(provider.providerId, input);
         applySettings(next);
@@ -300,7 +320,9 @@ export default function SettingsPage() {
         else {
           setSelectedId(null);
           setForm(EMPTY_FORM);
-          setModels([]);
+          setCatalog(null);
+          setSelected([]);
+          setImportReport(null);
         }
       } else if (settings && provider) {
         selectProviderFrom(settings, provider.providerId);
@@ -366,52 +388,31 @@ export default function SettingsPage() {
     }
   };
 
-  const addModel = () => {
-    const value = newModel.trim();
-    if (!value) return;
-    if (value.length > 128 || /[\u0000-\u001f\u007f]/.test(value)) {
-      setModelNotice("模型名需为 1–128 个字符，且不能包含控制字符。");
-      return;
-    }
-    if (models.includes(value)) {
-      setModelNotice("该模型已在清单中。");
-      return;
-    }
-    if (models.length >= 500) {
-      setModelNotice("模型清单已达上限（500）。");
-      return;
-    }
-    setModels([...models, value].sort());
-    setNewModel("");
-    setModelNotice(null);
+  const toggleSelected = (model: string, checked: boolean) => {
+    setSelected((current) =>
+      checked
+        ? [...current, model]
+        : current.filter((candidate) => candidate !== model),
+    );
   };
 
-  const removeModel = (model: string) => {
+  const removeModel = async (model: string) => {
+    if (!client || !provider || busy || importing) return;
     if (isDefaultModel(model)) {
       setModelNotice("当前默认模型不能从清单移除，请先在「默认模型」中更换。");
       return;
     }
-    setModels(models.filter((candidate) => candidate !== model));
-    setCatalog(null);
-    setModelNotice(null);
-  };
-
-  const saveModels = async () => {
-    if (!client || !provider || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
+    setModelNotice(null);
     try {
       const next = await client.commands.settingsUpdateProviderModels(
         provider.providerId,
-        models,
+        provider.models.filter((candidate) => candidate !== model),
       );
       applySettings(next);
-      const updated =
-        next.llm.providers.find((item) => item.providerId === provider.providerId) ?? null;
-      setModels(updated ? [...updated.models] : []);
-      setCatalog(null);
-      setNotice("模型清单已保存。对话面板现在可以使用这张清单。");
+      setNotice(`已从清单移除「${model}」。`);
     } catch (reason) {
       setError(toErrorView(reason));
     } finally {
@@ -420,9 +421,11 @@ export default function SettingsPage() {
   };
 
   const fetchModels = async () => {
-    if (!client || !provider || busy || fetchingModels || formDirty) return;
+    if (!client || !provider || busy || importing || fetchingModels || formDirty) return;
     setFetchingModels(true);
     setCatalog(null);
+    setSelected([]);
+    setImportReport(null);
     setError(null);
     setNotice(null);
     try {
@@ -431,9 +434,9 @@ export default function SettingsPage() {
       setNotice(
         result.source === "provider"
           ? result.models.length > 0
-            ? `提供方报告了 ${result.models.length} 个模型。可逐个或全部导入，导入后仍需保存清单。`
-            : "提供方报告没有可用模型；可以手动添加。"
-          : "无法获取模型列表；可以手动添加模型名。",
+            ? `提供方报告了 ${result.models.length} 个模型。勾选后导入，导入前会逐个自检。`
+            : "提供方报告没有可用模型。"
+          : "无法获取模型列表；当前不能添加模型。",
       );
     } catch (reason) {
       setCatalog(null);
@@ -443,27 +446,69 @@ export default function SettingsPage() {
     }
   };
 
-  const importModel = (model: string) => {
-    if (models.includes(model)) return;
-    if (models.length >= 500) {
-      setModelNotice("模型清单已达上限（500）。");
+  /**
+   * Probes each candidate and writes the ones that pass.
+   *
+   * Probes run one at a time: a batch can hold hundreds of models and every
+   * probe is a real request to the provider. Nothing is written until the
+   * probes are done, so an unverified model never becomes runnable.
+   */
+  const importModels = async (candidates: string[]) => {
+    if (!client || !provider || busy || importing || candidates.length === 0) return;
+    const slots = MAX_MODELS - provider.models.length;
+    if (candidates.length > slots) {
+      setModelNotice(
+        `模型清单最多 ${MAX_MODELS} 个，当前还能导入 ${Math.max(slots, 0)} 个。请先移除一些模型或减少选择。`,
+      );
       return;
     }
-    setModels([...models, model].sort());
+    const providerId = provider.providerId;
+    const savedModels = provider.models;
+    setError(null);
+    setNotice(null);
     setModelNotice(null);
-  };
+    setImportReport(null);
+    stopRef.current = false;
+    // One batch at a time: provider edits, deletes and single probes must not
+    // interleave with the list this batch is about to write.
+    setBusy(true);
+    const passed: string[] = [];
+    const failed: { model: string; error: ErrorView }[] = [];
+    setImporting({ done: 0, total: candidates.length, current: candidates[0] });
+    for (let index = 0; index < candidates.length; index += 1) {
+      if (stopRef.current) break;
+      const model = candidates[index];
+      setImporting({ done: index, total: candidates.length, current: model });
+      try {
+        await client.commands.settingsTestLlm(providerId, model);
+        passed.push(model);
+      } catch (reason) {
+        failed.push({ model, error: toErrorView(reason) });
+      }
+    }
+    const stopped = passed.length + failed.length < candidates.length;
+    setImporting(null);
 
-  const importAll = () => {
-    if (!catalog || catalog.source !== "provider") return;
-    const merged = [...new Set([...models, ...catalog.models])].sort().slice(0, 500);
-    setModels(merged);
-    setModelNotice(
-      catalog.models.length + models.length > 500 ? "已导入到上限（500）。" : null,
-    );
+    let saved = true;
+    if (passed.length > 0) {
+      try {
+        const next = await client.commands.settingsUpdateProviderModels(providerId, [
+          ...savedModels,
+          ...passed,
+        ]);
+        applySettings(next);
+      } catch (reason) {
+        saved = false;
+        setError(toErrorView(reason));
+      }
+    }
+    setImportReport({ imported: saved ? passed : [], failed, stopped, saved });
+    setSelected([]);
+    setBusy(false);
   };
 
   const testModel = async (model: string) => {
-    if (!client || !provider || busy || testingModel || formDirty || modelsDirty) return;
+    if (!client || !provider || busy || importing || testingModel || formDirty) return;
     setTestingModel(model);
     setTestResult(null);
     setTestError(null);
@@ -503,6 +548,40 @@ export default function SettingsPage() {
     }
   };
 
+  /**
+   * Asks the backend to check GitHub Releases (`contract.md` v2.3 §6.9).
+   *
+   * A failed check keeps the panel in an error state: it must never fall back
+   * to showing "up to date". Nothing is downloaded or installed here.
+   */
+  const checkUpdate = async () => {
+    if (!client || updateChecking) return;
+    setUpdateChecking(true);
+    setUpdateError(null);
+    try {
+      const info = await client.commands.appCheckUpdate();
+      setUpdateInfo(info);
+    } catch (reason) {
+      setUpdateInfo(null);
+      setUpdateError(toErrorView(reason));
+    } finally {
+      setUpdateChecking(false);
+    }
+  };
+
+  const openReleasePage = async () => {
+    if (!client || openingRelease) return;
+    setOpeningRelease(true);
+    setUpdateError(null);
+    try {
+      await client.commands.appOpenReleasePage();
+    } catch (reason) {
+      setUpdateError(toErrorView(reason));
+    } finally {
+      setOpeningRelease(false);
+    }
+  };
+
   if (runtimeStatus === "idle" || runtimeStatus === "loading" || state === "loading") {
     return (
       <section className="panel loading-panel" aria-busy="true" aria-live="polite">
@@ -526,10 +605,12 @@ export default function SettingsPage() {
     );
   }
 
+  const savedModels = provider?.models ?? [];
   const importable =
     catalog?.source === "provider"
-      ? catalog.models.filter((model) => !models.includes(model))
+      ? catalog.models.filter((model) => !savedModels.includes(model))
       : [];
+  const chosen = importable.filter((model) => selected.includes(model));
 
   return (
     <section className="settings-page">
@@ -538,7 +619,7 @@ export default function SettingsPage() {
           <p className="page-eyebrow">模型</p>
           <h1>设置</h1>
           <p className="page-description">
-            管理多个模型供应商。每个供应商有自己的地址、API Key 和模型清单；对话与自检只能使用已保存的清单。
+            管理多个模型供应商。每个供应商有自己的地址、API Key 和模型清单；对话只能使用已保存的清单。
           </p>
         </div>
       </header>
@@ -761,14 +842,14 @@ export default function SettingsPage() {
             <section className="panel settings-panel" aria-label="模型清单">
               <h2>模型清单</h2>
               <p className="field-hint">
-                对话和自检只能使用这张清单中的模型。清单为空时无法发送消息；移除当前默认模型会被拒绝。
+                对话只能使用这张清单中的模型。模型只能从提供方发现的模型中导入：导入前逐个自检，通过后才写入清单；移除立即生效，当前默认模型不能移除。
               </p>
 
-              {models.length === 0 ? (
-                <p className="settings-key-status">还没有模型。可以手动添加，或从提供方导入。</p>
+              {savedModels.length === 0 ? (
+                <p className="settings-key-status">还没有模型。请从提供方获取模型后导入。</p>
               ) : (
                 <ul className="model-list" aria-label="模型清单">
-                  {models.map((model) => (
+                  {savedModels.map((model) => (
                     <li key={model} className="model-row">
                       <span className="model-row-name">
                         {model}
@@ -780,7 +861,9 @@ export default function SettingsPage() {
                         <button
                           type="button"
                           className="ghost-button small"
-                          disabled={busy || Boolean(testingModel) || formDirty || modelsDirty}
+                          disabled={
+                            busy || Boolean(importing) || Boolean(testingModel) || formDirty
+                          }
                           onClick={() => void testModel(model)}
                         >
                           {testingModel === model ? "测试中…" : "测试"}
@@ -788,13 +871,13 @@ export default function SettingsPage() {
                         <button
                           type="button"
                           className="ghost-button small danger"
-                          disabled={busy || isDefaultModel(model)}
+                          disabled={busy || Boolean(importing) || isDefaultModel(model)}
                           title={
                             isDefaultModel(model)
                               ? "默认模型不能移除，请先在「默认模型」中更换"
                               : undefined
                           }
-                          onClick={() => removeModel(model)}
+                          onClick={() => void removeModel(model)}
                         >
                           移除
                         </button>
@@ -804,30 +887,6 @@ export default function SettingsPage() {
                 </ul>
               )}
 
-              <div className="settings-inline">
-                <input
-                  value={newModel}
-                  onChange={(event) => setNewModel(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      addModel();
-                    }
-                  }}
-                  maxLength={128}
-                  placeholder="输入模型名，例如 qwen2.5-coder:7b"
-                  aria-label="新增模型名"
-                  disabled={busy}
-                />
-                <button
-                  type="button"
-                  className="ghost-button"
-                  disabled={busy || !newModel.trim()}
-                  onClick={addModel}
-                >
-                  添加
-                </button>
-              </div>
               {modelNotice && (
                 <p className="settings-notice" role="status">
                   {modelNotice}
@@ -837,29 +896,27 @@ export default function SettingsPage() {
               <div className="settings-actions">
                 <button
                   type="button"
-                  className="primary-button"
-                  disabled={busy || !modelsDirty}
-                  onClick={() => void saveModels()}
-                >
-                  {busy ? "保存中…" : "保存模型清单"}
-                </button>
-                <button
-                  type="button"
                   className="ghost-button"
-                  disabled={busy || fetchingModels || formDirty}
+                  disabled={busy || Boolean(importing) || fetchingModels || formDirty}
                   onClick={() => void fetchModels()}
                 >
                   {fetchingModels ? "查询中…" : "从提供方获取模型"}
                 </button>
-                {modelsDirty && (
-                  <span className="settings-unsaved" role="note">
-                    清单有未保存修改
-                  </span>
+                {importing && (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    onClick={() => {
+                      stopRef.current = true;
+                    }}
+                  >
+                    停止
+                  </button>
                 )}
               </div>
               {formDirty && (
                 <small className="field-hint">
-                  供应商信息有未保存修改。导入和测试使用已保存的地址与密钥，请先保存供应商。
+                  供应商信息有未保存修改。获取模型和自检使用已保存的地址与密钥，请先保存供应商。
                 </small>
               )}
 
@@ -870,41 +927,90 @@ export default function SettingsPage() {
                       ? `提供方模型（${catalog.models.length}）`
                       : "提供方列表不可用"}
                   </p>
-                  {importable.length > 0 ? (
+                  {catalog.source !== "provider" ? (
+                    <p className="field-hint">
+                      无法从提供方获取模型列表，因此现在不能添加模型。请检查地址、API Key
+                      或网络后重试；页面不会把「查不到」说成「没有模型」。
+                    </p>
+                  ) : importable.length === 0 ? (
+                    <p className="field-hint">
+                      {savedModels.length > 0
+                        ? "提供方返回的模型都已在清单中。"
+                        : "提供方没有返回模型，无法导入。"}
+                    </p>
+                  ) : (
                     <>
-                      <div className="model-presets" role="group" aria-label="可导入模型">
+                      <ul className="model-list" aria-label="可导入模型">
                         {importable.map((model) => (
-                          <button
-                            key={model}
-                            type="button"
-                            className="model-preset"
-                            disabled={busy}
-                            onClick={() => importModel(model)}
-                          >
-                            <span className="model-preset-id">{model}</span>
-                            <span className="model-preset-note">点击导入</span>
-                          </button>
+                          <li key={model} className="model-row">
+                            <label className="model-row-name">
+                              <input
+                                type="checkbox"
+                                checked={selected.includes(model)}
+                                disabled={busy || Boolean(importing)}
+                                onChange={(event) => toggleSelected(model, event.target.checked)}
+                              />
+                              {model}
+                            </label>
+                          </li>
                         ))}
-                      </div>
+                      </ul>
                       <div className="settings-actions">
                         <button
                           type="button"
+                          className="primary-button"
+                          disabled={busy || Boolean(importing) || chosen.length === 0}
+                          onClick={() => void importModels(chosen)}
+                        >
+                          导入所选（{chosen.length}）
+                        </button>
+                        <button
+                          type="button"
                           className="ghost-button"
-                          disabled={busy}
-                          onClick={importAll}
+                          disabled={busy || Boolean(importing)}
+                          onClick={() => void importModels(importable)}
                         >
                           全部导入
                         </button>
+                        <button
+                          type="button"
+                          className="ghost-button"
+                          disabled={busy || Boolean(importing) || selected.length === 0}
+                          onClick={() => setSelected([])}
+                        >
+                          取消选择
+                        </button>
                       </div>
                     </>
-                  ) : catalog.source === "provider" ? (
-                    <p className="field-hint">
-                      {models.length > 0
-                        ? "提供方返回的模型都已在清单中。"
-                        : "提供方没有返回模型；可以手动添加。"}
-                    </p>
-                  ) : (
-                    <p className="field-hint">可以手动添加模型名。</p>
+                  )}
+                </div>
+              )}
+
+              {importing && (
+                <p className="settings-notice" role="status">
+                  正在自检 {importing.done + 1}/{importing.total}：{importing.current}
+                </p>
+              )}
+
+              {importReport && (
+                <div className="settings-subpanel" role="status">
+                  <p className="settings-key-status">
+                    {importReport.saved
+                      ? `已导入 ${importReport.imported.length} 个通过自检的模型。`
+                      : "自检完成，但保存清单失败，没有任何模型被写入。"}
+                    {importReport.stopped ? "（已停止，未自检的模型已跳过）" : ""}
+                  </p>
+                  {importReport.failed.length > 0 && (
+                    <ul className="model-list" aria-label="自检失败的模型">
+                      {importReport.failed.map((item) => (
+                        <li key={item.model} className="model-row">
+                          <span className="model-row-name">{item.model}</span>
+                          <span className="provider-card-meta">
+                            {item.error.title}（{item.error.code}）
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   )}
                 </div>
               )}
@@ -932,7 +1038,7 @@ export default function SettingsPage() {
                 )}
               </div>
               <small className="field-hint">
-                自检会向该供应商发送一次最小请求（不含对话内容），不写对话或审计记录；测试按钮只在模型清单已保存时可用。
+                自检会向该供应商发送一次最小请求（不含对话内容），不写对话或审计记录。
               </small>
             </section>
           )}
@@ -1083,6 +1189,72 @@ export default function SettingsPage() {
             </section>
           )}
 
+          <section className="panel settings-panel" aria-label="软件更新">
+            <h2>软件更新</h2>
+            <p className="field-hint">
+              检查 GitHub 上 Signet 的最新正式发布。这里只做检查与打开发布页，不自动下载或安装。
+            </p>
+            {updateInfo && (
+              <div aria-live="polite">
+                <p className="settings-key-status">
+                  当前版本：<strong>{updateInfo.currentVersion}</strong>
+                </p>
+                {updateInfo.status === "updateAvailable" ? (
+                  <p className="settings-key-status">
+                    发现新版本：<strong>{updateInfo.latestVersion}</strong>
+                  </p>
+                ) : updateInfo.status === "upToDate" ? (
+                  <p className="settings-key-status">已是最新版本。</p>
+                ) : (
+                  <p className="settings-key-status">仓库还没有已发布的正式版本。</p>
+                )}
+              </div>
+            )}
+            {updateInfo?.status === "updateAvailable" && (
+              <div className="settings-subpanel">
+                {updateInfo.releaseName && (
+                  <p className="settings-key-status">
+                    <strong>{updateInfo.releaseName}</strong>
+                  </p>
+                )}
+                {updateInfo.releaseNotes && (
+                  <pre className="settings-test-preview">{updateInfo.releaseNotes}</pre>
+                )}
+                {updateInfo.publishedAt && (
+                  <small className="field-hint">发布时间：{updateInfo.publishedAt}</small>
+                )}
+              </div>
+            )}
+            {updateError && (
+              <div className="alert error" role="alert">
+                <strong>{updateError.title}</strong>
+                <p>{updateError.recovery}</p>
+                <p className="panel-error-code">错误码：{updateError.code}</p>
+              </div>
+            )}
+            <div className="settings-actions">
+              <button
+                type="button"
+                className="primary-button"
+                disabled={updateChecking}
+                onClick={() => void checkUpdate()}
+              >
+                {updateChecking ? "检查中…" : "检查更新"}
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={openingRelease}
+                onClick={() => void openReleasePage()}
+              >
+                {openingRelease ? "正在打开…" : "打开发布页"}
+              </button>
+            </div>
+            <p className="dialog-note" role="note">
+              检查更新只读取 GitHub Releases 的公开元数据，不上传本机信息，也不会自动下载或执行安装包；新版本请在发布页手动下载安装。
+            </p>
+          </section>
+
           <section className="panel settings-panel" aria-label="安全状态">
             <h2>安全状态</h2>
             <p className="settings-key-status" role="status">
@@ -1103,7 +1275,7 @@ export default function SettingsPage() {
       {leaveIntent && (
         <ConfirmDialog
           title="放弃未保存的修改？"
-          description="切换后会丢失当前未保存的供应商字段或模型清单修改。已保存的配置不受影响。"
+          description="切换后会丢失当前未保存的供应商字段修改。已保存的配置不受影响。"
           confirmLabel="放弃并切换"
           busy={false}
           error={null}

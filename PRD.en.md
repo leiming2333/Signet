@@ -40,6 +40,7 @@ The product does not aim to "let the AI run operations fully automatically". It 
 
 - Host management: list, create, edit, delete, connection status, credential status.
 - Terminal: connection, PTY, input, resize, copy and paste, disconnect, manual reconnect.
+- Tabbed workspace: one tab per host; switching tabs or pages never rebuilds the terminal or conversation channel.
 - AI conversation: per-session isolation, streaming output, cancellation, tool call display, command proposals.
 - Approval: risk level, capability tags, impact scope, rollback method, three-tier decision, native confirmation.
 - Audit: read-only list, details, hash chain verification, tamper alerts.
@@ -51,7 +52,7 @@ The product does not aim to "let the AI run operations fully automatically". It 
 - SFTP deletion, resumable transfer, recursive directory download (single-file upload, directory browsing and single-file download were delivered with P4/P5, see §6.7)
 - Remote file editing, drag-and-drop upload/download
 - Port forwarding, jump host chain orchestration
-- Multiple tabs, split view, multiple windows
+- Split view, multiple windows
 - Team sharing, cloud sync, remote audit
 - Scheduled tasks, batch execution, unattended automatic repair
 - Mobile
@@ -149,6 +150,10 @@ Medium and low risk commands may request "do not ask again for the same category
 | TERM-08 | The disconnected state is visible | A top banner shows the reason, retry count and reconnect button; input is disabled |
 | TERM-09 | Manual reconnect and re-attach | New `sessionId` after reconnect; the old terminal is cleared or marked as replaced; the old approval scope becomes invalid |
 | TERM-10 | Terminal output is treated as untrusted content | It goes only to xterm; no DOM, log or storage writes; OSC 52 clipboard writes are disabled |
+| TERM-11 | Tabbed workspace: one tab per host | Reconnecting the same host only focuses its existing tab; the cap is 8 tabs with an explicit message |
+| TERM-12 | Tabs stay alive | Switching tabs or visiting audit/settings and coming back keeps terminal scrollback, AI streams and pending proposals |
+| TERM-13 | Closing a tab affects only that session | Closing calls `session_close` and removes the panel; closing the last tab returns to the host page |
+| TERM-14 | Tab connection state is visible | Connecting / awaiting input / connected / disconnected / failed each have their own status dot, never a shared global state |
 
 ### 6.3 AI Conversation
 
@@ -350,6 +355,7 @@ No telemetry is sent by default. When using a remote model, the user should know
 - Terminal backpressure: 1 MiB of output loses no bytes; ack accounting is correct; timeout closes.
 - AI stream ordering: duplicate and out-of-order seq values are ignored; runFinished appears exactly once.
 - Contract inventory: bindings, mock and Rust command names match; there are no bare `invoke` calls.
+- Tabs: opening the same host twice creates one tab; closing one tab closes only its session; switching to another page and back keeps the panel node mounted.
 
 ### 11.2 Manual Acceptance
 
@@ -359,6 +365,7 @@ No telemetry is sent by default. When using a remote model, the user should know
 4. Trigger a critical proposal and confirm the webview has no scope button, and the native dialog only offers this-time and reject.
 5. Modify one record in the audit database and confirm verification fails and shows the index of the first broken link.
 6. Remove the audit key source and confirm AI execution is blocked while the manual terminal still works.
+7. Open two hosts at once: switching tabs keeps terminal scrollback; closing one disconnects only that session; switching to audit and back does not flash the connect screen.
 
 ## 12. Roadmap
 
@@ -390,5 +397,5 @@ No telemetry is sent by default. When using a remote model, the user should know
 - With command encryption in audit, the ordinary audit page can only see redacted text. Whether an "authorized decryption to view the raw command" backend feature is needed is left for Phase 4 evaluation.
 - Windows 0600 permission semantics do not apply; the ACL implementation needs validation.
 - Context limits differ widely across models; the `contextTooLarge` threshold needs per-provider configuration.
-- A multi-session UI changes approval scopes and audit correlation; the MVP is designed around a single-session workspace first.
+- Tabs are implemented as one host per tab; sessions, approval scopes and audit entries are still correlated by `sessionId`. The remaining risk is UI state leaking between tabs, so connection, conversation and transfer state stay inside each panel instead of being lifted into global state.
 - tauri-specta Channel support against the current Tauri version needs compile validation; on failure, use rc.21 with explicit annotations and keep the Channel part of bindings as a thin handwritten wrapper.

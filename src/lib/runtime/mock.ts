@@ -12,6 +12,7 @@ import { createSettings } from "./mock/settings";
 import { createEmitter, createScheduler } from "./mock/support";
 import { createTerminal, type MockTerminal } from "./mock/terminal";
 import { createTransfers, type MockTransfers } from "./mock/transfers";
+import { createUpdate } from "./mock/update";
 import type { BackendClient, BackendCommands, RuntimeChannel } from "./types";
 
 export function createMockRuntime(options: { seed?: boolean; development?: boolean } = {}) {
@@ -39,6 +40,7 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
 
   const audit = createAudit({ faults: faults.get, appended: auditAppended.emit });
   const settings = createSettings(faults.get);
+  const update = createUpdate(faults.get);
   const hosts = createHosts({
     seed: options.seed ?? true,
     faults: faults.get,
@@ -77,7 +79,7 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
   const handlers = {
     ...hosts.commands, ...sessions.commands, ...terminal.commands,
     ...agent.commands, ...audit.commands, ...settings.commands,
-    ...transfers.commands,
+    ...transfers.commands, ...update.commands,
   } satisfies BackendCommands;
 
   // A descriptor wrapper only checks lifetime. It never records arguments,
@@ -149,6 +151,7 @@ export function createMockRuntime(options: { seed?: boolean; development?: boole
       sessions.dispose();
       audit.dispose();
       settings.dispose();
+      update.dispose();
     },
   };
 

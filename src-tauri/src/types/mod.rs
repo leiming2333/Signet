@@ -9,3 +9,4 @@ pub mod sessions;
 pub mod settings;
 pub mod terminal;
 pub mod transfer;
+pub mod update;

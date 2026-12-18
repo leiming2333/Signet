@@ -14,6 +14,180 @@
 }
 
 /* --------------------------------------------------------------------------
+   工作区标签（P6a）
+   -------------------------------------------------------------------------- */
+
+/*
+   工作区层始终挂载，只切换可见性：切到审计或设置再回来，
+   终端缓冲、AI 流和待决提议都还在。绝对定位避免占据其他页面的布局。
+*/
+.workspace-view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface-0);
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.workspace-view[data-active="true"] {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.workspace-tabs {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  flex: 0 0 38px;
+  height: 38px;
+  padding: 0 var(--sp-3);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.workspace-tab {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 260px;
+  border: 1px solid transparent;
+  border-bottom: 0;
+  border-radius: var(--r-sm) var(--r-sm) 0 0;
+}
+
+.workspace-tab.active {
+  background: var(--surface-0);
+  border-color: var(--border-subtle);
+}
+
+.workspace-tab-main {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  padding: 0 6px 0 10px;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font: inherit;
+  cursor: pointer;
+}
+
+.workspace-tab.active .workspace-tab-main {
+  color: var(--text-1);
+}
+
+.workspace-tab-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.workspace-tab-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-tab-addr {
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xs);
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.workspace-tab-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--text-4);
+}
+
+.workspace-tab-dot.status-connecting {
+  background: var(--accent);
+  animation: workspace-tab-pulse 1.2s ease-in-out infinite;
+}
+
+.workspace-tab-dot.status-needs-input {
+  background: var(--warn);
+}
+
+.workspace-tab-dot.status-connected {
+  background: var(--accent);
+}
+
+.workspace-tab-dot.status-disconnected {
+  background: var(--warn);
+}
+
+.workspace-tab-dot.status-failed {
+  background: var(--danger);
+}
+
+@keyframes workspace-tab-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+.workspace-tab-close {
+  width: 24px;
+  border: 0;
+  background: none;
+  color: var(--text-4);
+  font-size: var(--fs-md);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.workspace-tab-close:hover:not(:disabled) {
+  color: var(--danger);
+}
+
+.workspace-tab-close:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.workspace-stack {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.workspace-tab-panel {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  visibility: hidden;
+}
+
+.workspace-tab-panel[data-active="true"] {
+  visibility: visible;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workspace-tab-dot.status-connecting {
+    animation: none;
+  }
+}
+
+/* --------------------------------------------------------------------------
    Standalone entry top bar
    -------------------------------------------------------------------------- */
 

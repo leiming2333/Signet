@@ -12,11 +12,83 @@
    Frame
    -------------------------------------------------------------------------- */
 
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
 .app-frame {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
-  height: 100vh;
+  flex: 1;
+  min-height: 0;
   background: var(--surface-0);
+}
+
+/* Custom window chrome. The native title bar is disabled in `tauri.conf.json`,
+   so this bar carries the drag region and the window controls. */
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  flex: 0 0 36px;
+  padding-left: var(--sp-3);
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--border-subtle);
+  user-select: none;
+}
+
+.titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  /* Clicks must land on the drag region, not on the label itself. */
+  pointer-events: none;
+}
+
+.titlebar-mark {
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+
+.titlebar-name {
+  color: var(--text-3);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.titlebar-controls {
+  display: flex;
+  align-self: stretch;
+}
+
+.titlebar-button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  transition:
+    color 120ms ease,
+    background 120ms ease;
+}
+
+.titlebar-button:hover {
+  color: var(--text-1);
+  background: var(--surface-3);
+}
+
+.titlebar-close:hover {
+  color: #fff;
+  background: #c0344a;
 }
 
 /* --------------------------------------------------------------------------
@@ -326,6 +398,7 @@
 }
 
 .app-content {
+  position: relative;
   flex: 1;
   min-height: 0;
   padding: var(--sp-6) var(--sp-8) var(--sp-8);

@@ -16,6 +16,8 @@ type Props = {
   sessionId: string;
   /** `null` disables input: the session is disconnected or being replaced. */
   disabled: boolean;
+  /** 标签被激活时把焦点还给终端；不重建 attachment。 */
+  active?: boolean;
   onDetached: (reason: string) => void;
   onError: (error: unknown) => void;
 };
@@ -31,7 +33,14 @@ type Props = {
  * releases the backend's 1 MiB flow window. Acking on receipt instead would let
  * a slow renderer accumulate unbounded memory while claiming to keep up.
  */
-export default function TerminalView({ client, sessionId, disabled, onDetached, onError }: Props) {
+export default function TerminalView({
+  client,
+  sessionId,
+  disabled,
+  active = true,
+  onDetached,
+  onError,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   // Kept in refs so an unrelated re-render cannot retrigger attachment. Putting
   // `disabled` in the effect deps would re-attach on every busy toggle, and
@@ -49,6 +58,11 @@ export default function TerminalView({ client, sessionId, disabled, onDetached, 
   const pendingPasteRef = useRef<string | null>(null);
   const sendRef = useRef<((data: string) => void) | null>(null);
   const termRef = useRef<Terminal | null>(null);
+
+  // 切换标签时只移动焦点，不 dispose/重建通道，滚动缓冲保持原样。
+  useEffect(() => {
+    if (active) termRef.current?.focus();
+  }, [active]);
 
   const confirmPaste = () => {
     const data = pendingPasteRef.current;

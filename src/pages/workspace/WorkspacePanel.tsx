@@ -11,6 +11,7 @@ import TransferPanel from "../../components/workspace/TransferPanel";
 import { ACTOR_LABEL, KIND_LABEL, OUTCOME_LABEL } from "../../lib/audit-copy";
 import { toErrorView } from "../../lib/errors";
 import type { BackendClient } from "../../lib/runtime/types";
+import type { WorkspaceTabStatus } from "../../stores/workspaces";
 import { useConnectionFlow } from "./hooks/useConnectionFlow";
 import { useConversation } from "./hooks/useConversation";
 import { useModelPicker } from "./hooks/useModelPicker";
@@ -21,6 +22,14 @@ type Props = {
   client: BackendClient;
   host: HostSummary;
   onExit: () => void;
+  /** 标签是否处于前台；仅影响终端聚焦，不改变连接或通道。 */
+  active?: boolean;
+  /** 把标签状态上报给工作区容器；不包含终端内容或任何秘密。 */
+  onStatusChange?: (
+    hostId: string,
+    status: WorkspaceTabStatus,
+    sessionId: string | null,
+  ) => void;
 };
 
 /**
@@ -40,7 +49,13 @@ type Props = {
  * - approvals render through `ApprovalPanel`, which only shows backend decisions
  * - no secret is collected on this panel
  */
-export default function WorkspacePanel({ client, host, onExit }: Props) {
+export default function WorkspacePanel({
+  client,
+  host,
+  onExit,
+  active = true,
+  onStatusChange,
+}: Props) {
   const notify = useRef<(text: string, tone?: "info" | "error") => void>(() => {});
   /** The upload drawer starts closed so the terminal keeps its full height. */
   const [transferOpen, setTransferOpen] = useState(false);
@@ -73,6 +88,27 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
   }, [chat.pushNotice]);
 
   const { phase, session, busy, error, challenge, credentialPrompt, terminalDead } = connection;
+
+  /**
+   * 标签状态只表达“连接阶段 + 终端是否还活着”。会话 id 一并上报，
+   * 关闭标签时容器用它调用 `session_close`，不需要深入面板内部。
+   */
+  useEffect(() => {
+    if (!onStatusChange) return;
+    const status: WorkspaceTabStatus =
+      phase === "connected"
+        ? terminalDead
+          ? "disconnected"
+          : "connected"
+        : phase === "challenging" || phase === "needs-credential"
+          ? "needs-input"
+          : phase === "failed"
+            ? "failed"
+            : phase === "disconnected"
+              ? "disconnected"
+              : "connecting";
+    onStatusChange(host.hostId, status, session?.sessionId ?? null);
+  }, [phase, terminalDead, session?.sessionId, onStatusChange, host.hostId]);
 
   /**
    * A pending decision is the task in this pane: the transcript shrinks and the
@@ -274,6 +310,7 @@ export default function WorkspacePanel({ client, host, onExit }: Props) {
               client={client}
               sessionId={session.sessionId}
               disabled={busy || terminalDead}
+              active={active}
               onDetached={connection.markDetached}
               onError={(reason) => connection.setError(toErrorView(reason))}
             />

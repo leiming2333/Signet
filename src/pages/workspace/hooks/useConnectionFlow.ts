@@ -4,6 +4,7 @@ import type {
   CredentialInput,
   HostKeyChallenge,
   HostSummary,
+  SessionConnectResult,
   SessionInfo,
 } from "../../../bindings";
 import { toErrorView, type ErrorView } from "../../../lib/errors";
@@ -63,6 +64,42 @@ export function useConnectionFlow({ client, host, notify }: Options) {
   useEffect(() => {
     sessionIdRef.current = session?.sessionId ?? null;
   }, [session]);
+
+  /**
+   * 标签在连接途中被关闭时，面板会先卸载；`session_connect` 仍可能返回一个
+   * 新会话。这里记住“已关闭”，拿到结果后立刻把它回收，避免留下孤儿会话或
+   * 一个 120 秒才过期的指纹挑战。
+   */
+  const closedRef = useRef(false);
+  useEffect(() => {
+    // StrictMode 会 setup → cleanup → setup；每次挂载都重置，避免误判。
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+      // 面板被卸载（关闭标签或运行时销毁）时必须回收已经建立的会话。
+      // 正常“返回主机”会先调用 disconnect，这里再调一次是幂等的；但关闭
+      // 标签的路径可能只拿到过期的本地状态，不能依赖它。
+      const sessionId = sessionIdRef.current;
+      if (sessionId) {
+        void client.commands.sessionClose(sessionId).catch(() => {});
+      }
+    };
+  }, [client]);
+
+  const settleIfClosed = useCallback(
+    async (result: SessionConnectResult): Promise<boolean> => {
+      if (!closedRef.current) return false;
+      if (result.status === "connected") {
+        await client.commands.sessionClose(result.session.sessionId).catch(() => {});
+      } else if (result.status === "hostKeyChallenge") {
+        await client.commands
+          .sessionResolveHostKey(result.challenge.challengeId, "reject")
+          .catch(() => {});
+      }
+      return true;
+    },
+    [client],
+  );
 
   const abandonSession = useCallback(() => {
     setPhase("disconnected");
@@ -138,6 +175,8 @@ export function useConnectionFlow({ client, host, notify }: Options) {
     setStatusLine(`正在连接 ${host.label}…`);
     try {
       const result = await client.commands.sessionConnect(host.hostId);
+      // 标签可能在握手期间被关闭：不要把这个会话带进已卸载的面板。
+      if (await settleIfClosed(result)) return;
       if (result.status === "hostKeyChallenge") {
         // Unknown host is never trusted silently.
         setChallenge(result.challenge);
@@ -182,7 +221,7 @@ export function useConnectionFlow({ client, host, notify }: Options) {
       setPhase("failed");
       setStatusLine("连接失败。没有建立会话。");
     }
-  }, [client, host]);
+  }, [client, host, settleIfClosed]);
 
   // Auto-connect on mount and whenever the target host changes.
   useEffect(() => {
@@ -213,6 +252,7 @@ export function useConnectionFlow({ client, host, notify }: Options) {
         setStatusLine(`正在连接 ${host.label}…`);
         try {
           const result = await client.commands.sessionConnect(host.hostId);
+          if (await settleIfClosed(result)) return true;
           if (result.status === "hostKeyChallenge") {
             setCredentialPrompt(false);
             setChallenge(result.challenge);
@@ -259,7 +299,7 @@ export function useConnectionFlow({ client, host, notify }: Options) {
         setBusy(false);
       }
     },
-    [client, host],
+    [client, host, settleIfClosed],
   );
 
   const resolveChallenge = useCallback(
@@ -270,6 +310,7 @@ export function useConnectionFlow({ client, host, notify }: Options) {
       setError(null);
       try {
         const result = await client.commands.sessionResolveHostKey(challenge.challengeId, decision);
+        if (await settleIfClosed(result)) return;
         setChallenge(null);
         if (result.status === "connected") {
           setSession(result.session);
@@ -298,7 +339,7 @@ export function useConnectionFlow({ client, host, notify }: Options) {
         setBusy(false);
       }
     },
-    [client, busy, challenge],
+    [client, busy, challenge, settleIfClosed],
   );
 
   const cancelCredential = useCallback(() => {
@@ -312,6 +353,8 @@ export function useConnectionFlow({ client, host, notify }: Options) {
    * whether to leave the workspace; see `WorkspacePanel`.
    */
   const disconnect = useCallback(async () => {
+    // 先记下“已关闭”，这样连接途中返回的会话会在 settleIfClosed 里被回收。
+    closedRef.current = true;
     if (!session) return;
     await client.commands.sessionClose(session.sessionId).catch(() => {});
     setSession(null);

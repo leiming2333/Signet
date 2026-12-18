@@ -1,17 +1,44 @@
-# Signet IPC 契约 v2.0
+# Signet IPC 契约 v2.3
 
 [English](contract.en.md)
 
 - 状态：目标契约，Phase 0 基线
-- 契约版本：v2.0（v2.0 是破坏性变更：移除 2 个命令、新增 6 个命令、改变 `AppSettings.llm` 的形状；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道，v1.8 新增 SFTP 目录浏览与下载命令，v1.9 为产品改名）
-- 日期：2026-12-07
-- 适用版本：Signet 0.3.x
+- 契约版本：v2.3（v2.3 新增检查更新与打开发布页两个固定目标命令；v2.2 放宽自检候选模型的校验；v2.1 新增 SSH 配置导入预览命令；v2.0 是破坏性变更：移除 2 个命令、新增 6 个命令、改变 `AppSettings.llm` 的形状；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道，v1.8 新增 SFTP 目录浏览与下载命令，v1.9 为产品改名）
+- 日期：2026-12-17
+- 适用版本：Signet 0.3.x / 0.4.x
 - 权威来源：`src-tauri` 中的 Rust 类型、命令实现和 tauri-specta 导出结果
 - 前端入口：`src/bindings.ts`
 
-这版契约描述目标行为。Rust 侧已注册并交付本契约全部 43 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传/浏览/下载、审批、审计、AI 与设置均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
+这版契约描述目标行为。Rust 侧已注册并交付本契约全部 46 个命令与 3 个事件：主机存储、SSH、终端、SFTP 上传/浏览/下载、审批、审计、AI、设置与软件更新检查均已接真实实现，`src/bindings.ts` 由 tauri-specta 生成。实现状态与阶段记录见 §14。
 
 ### 变更记录
+
+**v2.3（2026-12-17，兼容修订。新增 2 个固定目标命令与 2 个类型，未新增事件、错误码或修改既有命令字段）**
+
+设置页新增「软件更新」面板：检查 GitHub 上 `leiming2333/Signet` 的最新正式发布，并在发现新版本时展示版本号与发布说明，由用户手动打开发布页下载安装。本次只做检查与打开固定页面，**不下载、不安装、不自动更新**。
+
+1. §6.1 新增 `app_check_update`（无入参，返回 `AppUpdateInfo`）与 `app_open_release_page`（无入参，返回 `void`）。命令数 44 → 46。
+2. §5.7 新增 `AppUpdateStatus`（`upToDate` / `updateAvailable` / `noRelease`）与 `AppUpdateInfo`（`currentVersion`、`status`、`latestVersion`、`releaseName`、`releaseNotes`、`publishedAt`）。
+3. §6.9 规定语义：仓库、API 地址与发布页地址都是 Rust 常量，webview 不能传入 URL；请求不携带凭据、不跟随重定向、响应体有上限、总超时 10 秒；草稿和预发布版本不视为可用更新；发布说明是纯文本（去除控制字符、截断到 4000 字符），前端只按文本渲染。
+4. 不新增错误码：网络失败、GitHub 非 2xx 或载荷不可解析返回 `unavailable`（可重试）；超时返回 `timeout`（可重试）；检查失败不会伪造「已是最新」。打开浏览器失败同样返回 `unavailable`。
+5. `app_check_update` 只读，不写设置、数据库或审计，也不产生任何提议或审批；`app_open_release_page` 只打开固定发布页，不接受参数。
+
+**v2.2（2026-12-17，兼容修订。放宽 `settings_test_llm` 的候选模型校验，未新增或修改命令、事件、错误码或字段）**
+
+设置页的模型添加改为「先自检、通过才入库」：模型只能来自 `settings_list_models` 的发现结果，导入前逐个自检，通过的才写入清单。v2.0 第 4 条要求自检候选必须已在清单中，使「导入前验证」无法实现，本次放宽这一条。
+
+1. §6.6：`settings_test_llm` 的非空 `model` 只做模型名格式校验（1–128 字符、无控制字符），**不再要求已在该供应商的已保存清单中**；未给候选时的回落规则不变（默认模型 → 唯一模型 → `providerNotConfigured`）。
+2. `ai_send_message` 不变：运行仍然只接受已保存清单中的模型，未保存的模型永远不会被发送。自检只发一次固定提示的最小请求，不写对话、审计或设置，因此放宽不会让未验证的模型变得可运行。
+3. 不新增错误码：候选名格式不合法仍是 `invalidArgument`（`field: "model"`）。
+4. §5.5：`settings_list_models` 返回 `source: "unavailable"` 时，前端必须说明无法枚举模型，不得声称「该 provider 没有模型」；设置页不再提供手动输入模型名的入口。
+
+**v2.1（2026-12-17，兼容修订。新增 1 个只读命令和 3 个类型，未修改既有命令、事件、错误码集合或字段）**
+
+1. §6.1 新增 `hosts_import_ssh_config`（无入参，返回 `SshConfigImportPreview`）。命令数 43 → 44。
+2. §5.1 新增 `SshConfigImportPreview`、`SshConfigImportEntry`、`SshConfigWarning`。
+3. §6.2 规定语义：只读固定路径 `~/.ssh/config`；`Include` 只允许 `~/.ssh` 子树、深度 ≤ 4、文件数 ≤ 16；不读取私钥内容；文件不存在返回 `found: false` 而不是错误；只产生预览，不写数据库、不建立连接。
+4. 不新增错误码：主文件读取失败复用 `internal`；单条畸形行、Include 越界、`Match` 等以 `SshConfigWarning` 表达，不阻断整份预览。
+5. 前端导入时仍逐条调用既有 `hosts_create`，因此标签冲突、字段校验和凭据规则不变；导入不包含密码、口令或任何凭据。
 
 **v2.0（2026-12-07，破坏性变更。移除 2 个命令、新增 6 个命令、改变 `AppSettings.llm` 的形状；未新增事件或错误码）**
 
@@ -283,6 +310,9 @@ type CommandError = {
 - `HostInput`：创建和编辑主机的输入。字段为 `label`、`host`、`port`、`username`、`authKind`、`keyPath`。`authKind` 只能是 `password` 或 `privateKey`。
 - `CredentialStatus`：`configured` 表示当前进程或钥匙串里有可用秘密，`persisted` 表示秘密已写入钥匙串。私钥没有口令时 `configured` 可以是 `false`，连接仍可能成功。
 - `CredentialInput`：只出现在 `hosts_credentials_set` 入参里。联合类型为 `{ type: "password"; password: string }` 或 `{ type: "privateKeyPassphrase"; passphrase: string }`。不得出现在返回值和事件里。
+- `SshConfigImportPreview`（v2.1）：`found`（`~/.ssh/config` 是否存在）、`path`（只回显路径）、`entries`、`warnings`（文件级）。文件不存在是空态，不是错误。
+- `SshConfigImportEntry`（v2.1）：`alias`、`host`、`port`、`username`（缺省 `User` 时回退本机登录名，无法解析为 `null`）、`authKind`、`keyPath`（只回传路径，不读取文件）、`source`、`line`、`suggestedLabel`（已对现有标签去重）、`existingHostId`（同一 `host + port + username` 已存在时返回其 id）、`warnings`。不含任何密钥材料或凭据。
+- `SshConfigWarning`（v2.1）：`missingUserDefaulted`、`userUnresolved`、`matchIgnored`、`includeOutsideSshDir`、`includeNotFound`、`includeUnreadable`、`includeUnsupportedPattern`、`includeDepthExceeded`、`includeLimitExceeded`、`multipleIdentityFiles`、`proxyJumpUnsupported`、`malformedLine`。枚举而不是自由文本，前端才能稳定映射文案。
 
 规则：
 
@@ -343,7 +373,7 @@ type CommandError = {
 - `LlmProviderInput`（v2.0）：`label`、`kind`、`baseUrl`。不含 API Key；额外字段被拒绝，防止把该命令变成写密钥的入口。
 - `LlmDefaultInput`（v2.0）：`defaultProviderId`、`defaultModel`。不含 API Key。
 - `LlmTestResult`：模型连通性自检结果。`latencyMs` 是一次最小请求的往返耗时（毫秒）；`replyPreview` 是模型回复经后端脱敏后的预览，最多 200 字节，不含提示词、地址或密钥。
-- `LlmModelCatalog`：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端应提示不可用并保留手动添加，而不是声称「没有模型」）。`models` **不是**可运行列表：只有用户显式保存到某供应商的清单后，模型才能被发送或自检。
+- `LlmModelCatalog`：`models` 与 `source`。`models` 是 provider 报告的模型名，已去重并按名称排序，最多 500 项，每项不超过 128 字符；`source` 为 `provider`（真实查询成功）或 `unavailable`（查询失败，前端必须提示无法枚举模型，不得声称「该 provider 没有模型」）。`models` **不是**可运行列表：只有用户显式保存到某供应商的清单后，模型才能被发送；自检可以对尚未保存的候选名发起（v2.2），以便导入前验证。
 
 ### 5.6 文件传输（上传、浏览与下载）
 
@@ -377,6 +407,18 @@ type CommandError = {
 - 下载启动时以服务器 `stat` 为准：路径不存在、权限不足或不是普通文件返回 `remotePathDenied`；符号链接按目标文件处理。
 - 目录浏览是只读动作：不产生 `CommandProposal`、审批或审计记录，也不返回文件内容。路径必须是绝对路径、`/` 或 `~/` 开头；由服务器 `realpath` 规范化后再列出。
 
+### 5.7 软件更新（v2.3）
+
+- `AppUpdateStatus`：`upToDate`（没有更新的正式发布）、`updateAvailable`（GitHub 最新正式发布版本号高于当前构建）、`noRelease`（仓库没有已发布的正式版本，或最新条目是草稿/预发布）。
+- `AppUpdateInfo`：`currentVersion`（运行中构建的版本，来自编译期包版本）、`status`、`latestVersion`（最新版本号，去掉前导 `v`；无发布时为 `null`）、`releaseName`（发布标题，最多 200 字符，缺失时回退为版本号）、`releaseNotes`（发布正文纯文本，最多 4000 字符，空时为 `null`）、`publishedAt`（GitHub 报告的发布时间，缺失时为 `null`）。该类型不含下载地址、安装包路径或任何可执行内容。
+
+规则：
+
+- 只查询固定仓库 `leiming2333/Signet` 的最新正式发布；仓库、API 地址与发布页地址都是 Rust 常量，**不接受调用方参数**。
+- 版本号按数字 `major.minor.patch` 比较，忽略前导 `v`、预发布后缀与构建元数据；标签不是合法版本号时返回 `unavailable`，不猜测结果。当前版本不低于最新版本时 `status` 为 `upToDate`。
+- 检查失败返回 `unavailable` 或 `timeout`，前端必须显示失败而非「已是最新」。
+- 不下载安装包、不写入磁盘、不写设置或审计、不创建会话或提议。
+
 ## 6. 命令
 
 ### 6.1 命令清单
@@ -392,6 +434,7 @@ type CommandError = {
 | `hosts_credentials_status` | `hostId` | `CredentialStatus` | `notFound` | P1 |
 | `hosts_credentials_clear` | `hostId` | `void` | `notFound` | P1 |
 | `hosts_pick_key_file` | — | `string \| null` | `unavailable` | P1 |
+| `hosts_import_ssh_config` | — | `SshConfigImportPreview` | `internal` | v2.1 |
 | `transfer_pick_local_file` | — | `LocalFileSelection \| null` | `unavailable` | P4 |
 | `upload_start` | `sessionId`, `localToken`, `remotePath`, `overwrite`, `progress` | `UploadInfo` | `invalidArgument`, `notConnected`, `transferBusy`, `sftpUnavailable`, `remotePathDenied`, `conflict` | P4 |
 | `upload_cancel` | `transferId` | `void` | — | P4 |
@@ -426,6 +469,8 @@ type CommandError = {
 | `settings_update_llm` | `input` | `AppSettings` | `invalidArgument`, `notFound`, `credentialStoreUnavailable`, `internal` | P3 |
 | `settings_test_llm` | `providerId`, `model` | `LlmTestResult` | `invalidArgument`, `notFound`, `providerNotConfigured`, `credentialStoreUnavailable`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `contextTooLarge`, `modelRefused`, `timeout` | P3 |
 | `settings_list_models` | `providerId` | `LlmModelCatalog` | `notFound`, `providerNotConfigured`, `credentialStoreUnavailable`, `providerAuthFailed`, `providerRateLimited`, `providerUnavailable`, `timeout` | P3 |
+| `app_check_update` | — | `AppUpdateInfo` | `unavailable`, `timeout` | v2.3 |
+| `app_open_release_page` | — | `void` | `unavailable` | v2.3 |
 
 ### 6.2 主机命令语义
 
@@ -435,6 +480,12 @@ type CommandError = {
 - `hosts_delete` 不接受 `force` 参数。活动会话必须先断开。
 - `hosts_list` 的连接状态来自当前进程的会话表，不读历史状态。
 - `hosts_pick_key_file` **打不开**选择框时返回 `unavailable`，而不是当作「用户取消」返回 `null`。区分依据：原生对话框在有用户交互时至少需要数百毫秒；若它在极短时间内就以空结果返回，说明对话框根本没有显示（Windows 上常见原因是所在线程的 COM 单元未初始化，或对话框没有父窗口而开在应用窗口后面）。用户真正点「取消」仍返回 `null`，不是错误。
+- `hosts_import_ssh_config` 只读固定路径 `~/.ssh/config`，**不接受调用方传入路径**，避免 webview 借命令读取任意文件。文件不存在返回 `found: false`；主文件读取失败返回 `internal`，不把系统错误原文带进 webview。
+  - `Include` 只允许 `~/.ssh` 子树（含符号链接解析后的真实路径），深度 ≤ 4、文件数 ≤ 16；越界、缺失、通配符或 `~user` 以 `SshConfigWarning` 表达并跳过，不阻断整份预览。
+  - 只解析 `Host` / `HostName` / `Port` / `User` / `IdentityFile` / `ProxyJump` / `ProxyCommand` 的存在性；`Match` 块忽略并警告。`*` / `?` 参与默认值匹配，但只有不含通配符的 `Host` 才生成候选。
+  - `IdentityFile` 只回传展开后的路径，永不打开或读取文件；多把密钥取第一把并警告。没有 `IdentityFile` 时 `authKind` 为 `password`。
+  - `username` 缺省时回退本机登录用户名并警告；无法解析时为 `null`，该候选不能直接导入。
+  - 命令只生成预览：不写数据库、不建连接、不写审计、不碰钥匙串。前端逐条调用 `hosts_create` 完成导入，标签冲突与凭据规则沿用既有命令。
 
 ### 6.3 会话与终端命令语义
 
@@ -485,10 +536,10 @@ type CommandError = {
 - `settings_delete_provider` 删除供应商、其模型清单（外键级联）和钥匙串中的 API Key。钥匙串删除失败时整个删除失败：留下一个「供应商已不存在、密钥无法再清除」的条目比拒绝删除更糟。若被删除的是默认供应商，默认选择一并清空。
 - `settings_set_provider_api_key` 只写该供应商的钥匙串账户，并把当时的 `baseUrl` 记录为绑定；返回值只带 `apiKeyConfigured: true`。任何日志、错误、事件或返回值都不能回显密钥。若端点绑定写入失败，刚写入的密钥会被删除，避免出现没有绑定的可用密钥。
 - `settings_clear_provider_api_key` 幂等：没有密钥也返回成功，并清除端点绑定。
-- `settings_update_provider_models` 用提交的数组**整体替换**该供应商的模型清单：去空白、丢弃不可用名称、去重、按名称排序、最多 500 项。若被替换的是当前默认模型且新清单不包含它，命令返回 `invalidArgument`（`field: "models"`），不写入任何内容——否则会留下一个无法发送的默认模型。清单为空是允许的，但该供应商随之不可用于发送或自检。
-- **只有已保存清单中的模型可运行**：`ai_send_message` 与 `settings_test_llm` 都按清单校验模型名。模型发现（`settings_list_models`）的结果不会自动变成可运行项，必须由用户显式保存。
+- `settings_update_provider_models` 用提交的数组**整体替换**该供应商的模型清单：去空白、丢弃不可用名称、去重、按名称排序、最多 500 项。若被替换的是当前默认模型且新清单不包含它，命令返回 `invalidArgument`（`field: "models"`），不写入任何内容——否则会留下一个无法发送的默认模型。清单为空是允许的，但该供应商随之不可用于发送，未给候选模型的自检也会返回 `providerNotConfigured`。
+- **只有已保存清单中的模型可运行**：`ai_send_message` 按清单校验模型名。模型发现（`settings_list_models`）的结果不会自动变成可运行项，必须由用户显式保存。`settings_test_llm` 的显式候选不要求已在清单中（v2.2），但自检不写任何设置，自检通过也不会让模型变成可运行。
 - `settings_update_llm` 只设置默认选择：`defaultProviderId` 必须存在，`defaultModel` 必须已在该供应商的清单中，两者不匹配返回 `invalidArgument`。它不再接受 `baseUrl` 或 `kind`。
-- `settings_test_llm` 使用**已保存**的供应商配置，不读取前端表单值；未保存的修改必须先保存再自检。`providerId` 必填。`model` 为 `null` 或空字符串时：若该供应商是默认供应商且有默认模型，用默认模型；否则若它只有一个模型，用该模型；都不满足时返回 `providerNotConfigured` 并提示先保存模型清单。非空时必须是该供应商清单中的模型，否则返回 `invalidArgument`（`field: "model"`）。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；地址不合法、OpenAI 兼容缺 Key 时失败关闭返回 `providerNotConfigured`，不发请求。
+- `settings_test_llm` 使用**已保存**的供应商配置，不读取前端表单值；未保存的修改必须先保存再自检。`providerId` 必填。`model` 为 `null` 或空字符串时：若该供应商是默认供应商且有默认模型，用默认模型；否则若它只有一个模型，用该模型；都不满足时返回 `providerNotConfigured` 并提示先保存模型清单。非空时只做模型名格式校验（1–128 字符、无控制字符），**不要求已在该供应商的清单中**（v2.2：自检的用途之一就是在导入前验证发现结果）；格式不合法返回 `invalidArgument`（`field: "model"`）。后端只发一次最小请求（固定系统提示、无工具、无对话上下文），不创建会话、不写对话、不写审计；API Key 只在 Rust 侧从钥匙串取出并放入请求头，返回值不含密钥、地址或提示词。`replyPreview` 经后端脱敏并截断到 200 字节。总超时 15 秒，超时返回 `timeout`；地址不合法、OpenAI 兼容缺 Key 时失败关闭返回 `providerNotConfigured`，不发请求。
 - `settings_list_models` 用**已保存**的供应商配置查询模型列表：Ollama 走 `GET {baseUrl}/api/tags`，OpenAI 兼容走 `GET {baseUrl}/models`。它只解析端点，不要求已保存模型（该命令的用途正是帮用户构建清单）。只读取模型标识，不返回任何其他字段；结果去重、排序并截断到 500 项。查询失败时返回 `source: "unavailable"` 并带空列表，**不**伪造空列表为「该 provider 没有模型」。该命令总超时 8 秒，不写设置、不写审计、不创建会话，也不自动导入结果。
 
 ### 6.7 文件上传命令语义
@@ -516,6 +567,15 @@ type CommandError = {
 - `download_cancel` 幂等：未知或已结束的 `transferId` 返回成功。取消在下一个块边界生效，未完成的临时文件会被删除。
 - 下载同样绑定 `sessionId`：会话关闭、重连、断线时后端取消该会话的进行中下载，并以 `finished(cancelled)` 收尾。上传与下载共用一个会话传输槽位（§5.6）。
 - 目录浏览、下载与上传都不写入 PTY、不经过 AI 工具循环，也不会把文件内容送进 webview；下载数据由 Rust 直接写入本地文件。
+
+### 6.9 软件更新命令语义（v2.3）
+
+- `app_check_update` 用 `GET https://api.github.com/repos/leiming2333/Signet/releases/latest` 查询最新正式发布；请求带 `Accept: application/vnd.github+json` 与 `User-Agent: Signet/{currentVersion}`，**不带任何凭据或令牌**。
+- 不跟随重定向（`30x` 视为 `unavailable`），连接超时 5 秒、总超时 10 秒，响应体最多读取 512 KiB；GitHub 非 2xx（包括限流）返回 `unavailable`，超时返回 `timeout`。
+- 解析 `tag_name`、`name`、`body`、`published_at`、`draft`、`prerelease`。`draft` 或 `prerelease` 为真时返回 `status: "noRelease"`；`tag_name` 缺失或不是合法版本号、JSON 不可解析都返回 `unavailable`。
+- 发布标题与正文在 Rust 侧去除控制字符（保留换行与制表符）、去首尾空白并按字符截断（标题 200、正文 4000）；前端只用纯文本渲染，不得把发布说明当 HTML。
+- `app_open_release_page` 用系统默认浏览器打开固定地址 `https://github.com/leiming2333/Signet/releases`，不接受任何参数；启动失败返回 `unavailable`。
+- 两个命令都不写数据库、不写审计、不发事件，也不产生 `CommandProposal` 或审批记录。它们只属于用户主动发起的设置页操作，与 AI 工具循环无关。
 
 ## 7. 全局事件
 
@@ -750,7 +810,7 @@ proposalCreated(pending) + proposal 审计
 
 ## 12. Mock 对齐
 
-- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 43 个命令和 3 个事件。
+- Mock 必须实现同一套 `BackendClient` 接口，覆盖全部 46 个命令和 3 个事件。
 - Mock 的错误码、状态机、审批限制、审计字段必须和本契约一致；可以简化耗时，但不能放宽安全规则。
 - Mock 的原生确认用明确标注“模拟系统确认”的独立对话框表示，不能直接自动批准。
 - Mock 收到密码、口令或 API Key 时只校验非空，立即丢弃，只保留 `configured` 布尔值。
@@ -762,7 +822,8 @@ proposalCreated(pending) + proposal 审计
 
 - 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
 - 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
-- 命令面测试：43 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 命令面测试：46 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
+- 软件更新：版本号解析与比较覆盖 `v` 前缀、预发布/构建后缀与非法标签；草稿/预发布载荷返回 `noRelease`；非法载荷返回 `unavailable` 而不是「已是最新」；发布说明去除控制字符并截断；更新检查失败不显示「已是最新」。
 - 供应商与模型清单：新供应商不会接管默认；重名（不区分大小写）返回 `conflict`；修改协议或地址后 `apiKeyConfigured` 变为 `false`；删除默认供应商会清空默认；移除当前默认模型被拒绝且不写入；不在清单中的模型不能发送或自检；发现结果不自动导入。
 - 裸调用扫描：`src` 下除 `bindings.ts` 和 `runtime/real.ts` 外没有 `invoke("...")`；遗留 `api.ts` 已删除，没有迁移债豁免。
 - 事件清单测试：三个事件名和载荷类型一致，AI 通道事件与上传通道事件都是判别联合。
@@ -787,8 +848,8 @@ proposalCreated(pending) + proposal 审计
 
 | 能力 | 当前 | 目标阶段 |
 |---|---|---|
-| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（43 命令 / 3 事件 / 45 错误码） | 完成 |
-| 命令注册与错误模型 | 43 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
+| IPC 契约与 bindings 生成 | tauri-specta 已接入，`src/bindings.ts` 为生成产物（46 命令 / 3 事件 / 45 错误码） | 完成 |
+| 命令注册与错误模型 | 46 命令全部注册并交付；45 码闭集 + `retryable` 派生 | 完成 |
 | SSH 连接、密码/私钥认证、known_hosts | P1c 完成：russh 传输层、密码/私钥认证、未知主机挑战、密钥变化硬拒绝；`known_hosts` 表为权威存储并 best-effort 镜像到 `~/.ssh/known_hosts`。原型 `ssh_*` 与 `src-tauri/src/legacy/` 已删除 | 完成 |
 | PTY、resize、ack、背压、detach | P1d 完成：真实 PTY、`terminal-*` 5 个命令、1 MiB 窗口与 30 秒 ack 超时；`terminal-closed` 事件已交付 | 完成 |
 | 主机 CRUD、凭据 | P1b 完成主机 CRUD 与 SQLite 持久化；凭据默认只放内存，用户显式选择 `persist: true` 时写入系统钥匙串。`CredentialStatus.persisted` 如实反映，读取失败返回 `credentialStoreUnavailable`，不静默降级。修改认证方式/私钥路径、清除凭据和删除主机会尝试移除钥匙串条目 | 完成 |
@@ -800,7 +861,8 @@ proposalCreated(pending) + proposal 审计
 | 审计、哈希链、加密命令 | P2a + P3 完成：追加-only 表（SQLite 触发器）+ HMAC-SHA256 链 + AES-256-GCM 命令密文 + 脱敏 + `audit.head` 锚点；`audit_list` / `audit_get` / `audit_verify` 与 `audit-appended` 事件已实现；连接、提议、审批、执行写真实记录，提议/批准/执行启动失败关闭 | 完成 |
 | 设置、BYOK、Ollama | 设置后端完成（v2.0）：10 个 `settings_*` 命令真实实现。供应商与模型清单存 SQLite `llm_providers` / `llm_provider_models`（schema v4），API Key 按供应商写入系统钥匙串、只回读 `apiKeyConfigured`；密钥与保存时的 `baseUrl` 绑定，地址或协议变化即失效。默认选择由 `settings_update_llm` 单独维护；模型发现结果需显式保存后才能运行。`settings_test_llm` 对指定供应商的已保存模型发一次最小自检请求，不写对话或审计。LLM 调用由 P3 消费这些配置 | 完成 |
 
-| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 43 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
+| 软件更新检查（v2.3） | `app_check_update` 查询固定 GitHub 仓库的最新正式发布并比较版本号，只返回元数据；`app_open_release_page` 在系统浏览器打开固定发布页。不下载、不安装、不自动更新，不写设置或审计 | 完成 |
+| 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 46 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
 
 契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
 
@@ -1322,3 +1384,46 @@ P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的�
 验证：`cargo test --lib` **291 项全过**（新增供应商存储、迁移、解析、绑定与清单边界用例，含「删除迁移供应商后不再复制旧密钥」）；`pnpm typecheck`；`pnpm test` 26 文件 / **196 项**（设置页供应商增删改查、模板填表、清单增删与默认模型保护、导入、逐模型自检、工作区按供应商分组与会话级选择、契约清单 43 命令）。
 
 未完成/风险：设置页尚未在真实桌面做人工全流程验收（真实钥匙串 + 真实 OpenAI 兼容端点）；`settings_get` 会为每个供应商读一次钥匙串，钥匙串异常会让整个设置页返回 `credentialStoreUnavailable`，而不是逐项降级；模型清单是整体替换，两个窗口同时编辑会以最后一次提交为准（桌面端单窗口，未做乐观锁）；旧库迁移后若原配置没有模型名，会得到一个模型清单为空的供应商，用户需要先添加模型才能发送；模板只是填写起点，不验证端点是否真的兼容 OpenAI 协议；没有按供应商设置代理、超时或额外请求头。
+
+### 14.32 无边框窗口与自绘标题栏（2026-12-12）
+
+窗口去掉系统原生标题栏与边框，改由前端自绘。**没有新增 command、event、错误码或字段**，`export_bindings` 无 diff；变化在窗口装饰与 capability 的最小集合上。
+
+**为什么改**：原生标题栏是浅色系统外观，和深色 UI 之间始终有一条割裂的边；Windows 11 下还带系统圆角与阴影。改为无边框后标题栏并进应用表面，导航、状态徽标和窗口控制在同一条视觉轴上。
+
+**改动**
+
+- `tauri.conf.json`：主窗口 `decorations: false`（`transparent` 仍为 `false`，窗口仍可调整大小）。
+- 前端 `src/components/layout/TitleBar.tsx`：`data-tauri-drag-region` 提供拖拽与双击最大化（**不另写双击处理**，否则会和 Tauri 内置的切换叠加成两次，等于没切换）；右侧三个按钮调用 `minimize` / `toggleMaximize` / `close`；`onResized` 时重新读取 `isMaximized()`，让最大化按钮在「最大化 / 还原」两个图标间切换。非 Tauri 环境（浏览器 dev）返回 `null`，由系统提供窗口框。
+- 布局：`App.tsx` 外层加 `.app-shell`（列向 flex），`.app-frame` 从 `height: 100vh` 改为 `flex: 1; min-height: 0`，页面主体高度语义不变。
+- capability：在原来的两个事件权限之外，只增加 5 个窗口命令权限 —— `core:window:allow-start-dragging`、`allow-minimize`、`allow-toggle-maximize`、`allow-close`、`allow-is-maximized`。没有 `allow-set-position` / `allow-set-size` / `allow-destroy`，也没有恢复 `core:default`；`emit` 与 devtools 仍然禁止。契约清单测试从「禁止所有 `core:window`」改为「精确等于这 7 项」，集合再多一项就会失败。
+
+**安全取舍**：被攻陷的 webview 现在能让窗口最小化、最大化或关闭。这是无边框窗口不可避免的代价（否则用户只能用 Alt+F4 关窗），上限仅限窗口显隐状态，不能伪造事件、不能开 devtools、不能移动或缩放窗口、不能绕过审批。
+
+**验证**：`pnpm typecheck`；`pnpm test` 27 文件 / **199 项**（新增 TitleBar 3 项与 capability 精确集合断言）；`cargo check` / `cargo build` 通过（tauri-build 接受 `decorations: false` 与 5 个窗口权限标识符）。真实窗口（`target/debug/signet.exe` + Vite dev server，Windows）：客户区 1280×820 与窗口 1294×827 只差不可见的 resize 边距，标题栏不再占位；命中测试在左上角 / 上边缘分别返回 `HTTOPLEFT` / `HTTOP`，边缘拖拽调整大小仍可用；依次点击自绘按钮完成最大化（1294×827 → 1550×838）、还原（回到 1294×827）与关闭（进程退出），全程没有被权限拒绝。
+
+**未做/风险**：边缘拖拽调整大小依赖 Windows 的 thick frame，未自绘八向热区，因此也没有引入 `allow-start-resize-dragging`；移动端不适用（无原生装饰概念，标题栏按钮没有意义）；标题栏拖拽与双击最大化未用合成输入验证（合成鼠标事件与 Tauri 的 drag region 判定不同），仍建议人工拖一次；多显示器与任务栏自动隐藏下的最大化尺寸未验收。
+
+### 14.33 软件更新检查（2026-12-17，v2.3）
+
+设置页新增「软件更新」面板：检查 GitHub 上 `leiming2333/Signet` 的最新正式发布，显示当前版本、最新版本与发布说明，并提供「打开发布页」按钮由用户手动下载安装。**范围只到检查与打开固定页面**：不下载安装包、不覆盖安装、不自动更新，也不依赖签名或发布元数据改造。命令数 44 → 46，没有新增事件、错误码或修改既有命令字段。
+
+**为什么不做应用内自动更新**：仓库当前由标签触发的 GitHub Actions 产出未签名安装包（MSI/NSIS/deb/rpm/AppImage/DMG）。应用内下载并运行安装程序需要签名校验、临时文件与替换失败回滚，安全面显著更大；检查更新 + 打开发布页先满足「知道有没有新版本并手动安装」，把执行安装留在用户与操作系统手里。
+
+**后端**
+
+- 新增 `src-tauri/src/update.rs` 与 `src-tauri/src/types/update.rs`。仓库、GitHub API 地址与发布页地址都是 Rust 常量，webview 不能传 URL，因此被控制的渲染层不能把它变成任意地址启动器。
+- `app_check_update` 请求 `GET https://api.github.com/repos/leiming2333/Signet/releases/latest`，带 `Accept: application/vnd.github+json` 与 `User-Agent: Signet/{currentVersion}`，不带任何凭据；不跟随重定向，连接超时 5 秒、总超时 10 秒，响应体最多读取 512 KiB。
+- 版本号按 `major.minor.patch` 数字比较，忽略前导 `v`、预发布后缀与构建元数据；当前构建版本来自 `env!("CARGO_PKG_VERSION")`。标签非法、JSON 不可解析、GitHub 非 2xx（含限流）返回 `unavailable`，超时返回 `timeout`；不会把失败伪造成 `upToDate`。`draft` 或 `prerelease` 为真时返回 `noRelease`。
+- 发布标题与正文按字符截断（200 / 4000）并去除控制字符（保留换行与制表符）；空正文返回 `null`。类型不含下载地址或安装包路径。
+- `app_open_release_page` 用平台默认方式（Windows `rundll32 url.dll,FileProtocolHandler`、macOS `open`、Linux `xdg-open`）打开固定地址 `https://github.com/leiming2333/Signet/releases`；启动失败返回 `unavailable`。
+- 两个命令都不写数据库、不写审计、不发事件、不产生提议或审批。
+
+**前端**
+
+- 设置页右侧新增「软件更新」面板：`检查更新` 按钮触发检查；成功后按状态显示「已是最新版本」「发现新版本 x.y.z」或「暂无已发布的版本」；发现新版本时展示发布标题与纯文本发布说明；提供「打开发布页」按钮；失败时显示错误视图并可重试，不显示「已是最新」。
+- mock 新增 `src/lib/runtime/mock/update.ts` 与开发故障开关 `update: "none" | "available" | "unavailable"`：默认返回已是最新，`available` 返回可演示的新版本，`unavailable` 抛出 `unavailable` 以便测试失败路径。mock 不联网、不写 storage。
+
+**未做/风险**：不检查、不下载、不安装任何文件；不校验签名；不对 GitHub API 限流做缓存或退避（每次点击都实际请求，未认证请求每 IP 每小时 60 次）；不检查预发布版本；不支持自定义仓库或镜像；发布时间仅原样显示 GitHub 的字段。真实桌面里打开发布页仍需人工确认默认浏览器被正确唤起，以及无网络/限流时的错误提示。
+
+

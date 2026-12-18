@@ -15,6 +15,11 @@ export type MockFaults = {
   auditKeyUnavailable: boolean;
   auditBroken: boolean;
   commandChanged: boolean;
+  /**
+   * Update-check fixture: `none` = up to date, `available` = newer release,
+   * `unavailable` = the check fails instead of pretending to be current.
+   */
+  update: "none" | "available" | "unavailable";
 };
 
 export function createFaults() {
@@ -29,6 +34,7 @@ export function createFaults() {
     auditKeyUnavailable: false,
     auditBroken: false,
     commandChanged: false,
+    update: "none",
   };
 
   return {

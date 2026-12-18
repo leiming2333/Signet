@@ -8,9 +8,10 @@
 //! `https://`, non-local hosts must use HTTPS, and credentials or secret-like
 //! query parameters are rejected outright.
 //!
-//! Model names are strict (v2.0): a model can only be sent or tested when it is
-//! in the provider's saved list. Discovery results are imported explicitly and
-//! never become runnable on their own.
+//! Model names are strict (v2.0): a model can only be **sent** when it is in the
+//! provider's saved list. Discovery results are imported explicitly and never
+//! become runnable on their own. A self-test may probe a candidate that is not
+//! saved yet (v2.2), which is what makes "verify before import" possible.
 
 use std::collections::HashMap;
 
@@ -450,11 +451,14 @@ pub fn provider_endpoint(
     })
 }
 
-/// Picks the model for a self-test (`contract.md` §6.6, v2.0).
+/// Picks the model for a self-test (`contract.md` §6.6, v2.2).
 ///
-/// An explicit candidate must be in the saved list. Without one the saved default
-/// is used when this provider is the default provider; a provider with exactly
-/// one model uses that model; anything else asks the caller to choose.
+/// An explicit candidate only has to be a well-formed model name: probing a
+/// discovered model **before** it is imported is one purpose of the command, so
+/// list membership is not required here. Runs stay strict ([`resolve_target`]).
+/// Without a candidate the saved default is used when this provider is the
+/// default provider; a provider with exactly one model uses that model; anything
+/// else asks the caller to choose.
 pub fn resolve_probe_target(
     connection: &Connection,
     provider_id: &str,
@@ -484,13 +488,6 @@ pub fn resolve_probe_target(
             }
         }
     };
-
-    if !models.iter().any(|model| model == &candidate) {
-        return Err(SettingsError::Invalid(FieldError::new(
-            "model",
-            "该模型不在供应商的模型清单中。",
-        )));
-    }
 
     let endpoint_matches = endpoint_matches(&row);
     Ok(ResolvedTarget {
@@ -976,7 +973,32 @@ mod tests {
         ));
         let chosen = resolve_probe_target(&connection, &multi, Some("y")).expect("candidate");
         assert_eq!(chosen.model, "y");
-        assert!(resolve_probe_target(&connection, &multi, Some("z")).is_err());
+    }
+
+    #[test]
+    fn a_probe_accepts_an_unsaved_candidate_but_a_run_does_not() {
+        let connection = open_in_memory().expect("db");
+        let id = create_with_models(&connection, "A", "http://127.0.0.1:11434", &["m1"]);
+
+        // v2.2: verifying a discovered model before importing it must not require
+        // the model to be saved first.
+        let probed =
+            resolve_probe_target(&connection, &id, Some("discovered")).expect("unsaved candidate");
+        assert_eq!(probed.model, "discovered");
+
+        // Runs are unchanged: an unsaved model can never be sent.
+        assert!(matches!(
+            resolve_target(&connection, Some(&id), Some("discovered")),
+            Err(SettingsError::Invalid(field)) if field.field == "model"
+        ));
+
+        // The name rules still apply to a candidate.
+        for bad in ["bad\u{7}name", &"x".repeat(MAX_MODEL + 1)] {
+            assert!(matches!(
+                resolve_probe_target(&connection, &id, Some(bad)),
+                Err(SettingsError::Invalid(field)) if field.field == "model"
+            ));
+        }
     }
 
     #[test]

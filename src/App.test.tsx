@@ -5,17 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { useHostsStore } from "./stores/hosts";
 import { useRuntimeStore } from "./stores/runtime";
+import { useWorkspacesStore } from "./stores/workspaces";
 
 describe("application shell", () => {
   beforeEach(() => {
     useRuntimeStore.getState().dispose();
     useHostsStore.getState().reset();
+    useWorkspacesStore.getState().reset();
     vi.unstubAllEnvs();
   });
 
   afterEach(() => {
     useRuntimeStore.getState().dispose();
     useHostsStore.getState().reset();
+    useWorkspacesStore.getState().reset();
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
   });
@@ -60,6 +63,24 @@ describe("application shell", () => {
 
     await user.click(screen.getByRole("button", { name: "返回主机" }));
     await screen.findByRole("article", { name: "主机 演示服务器" });
+  });
+
+  it("keeps an open workspace mounted while visiting the audit page", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const card = await screen.findByRole("article", { name: "主机 演示服务器" });
+    await user.click(within(card).getByRole("button", { name: "连接" }));
+    await screen.findByRole("heading", { name: "确认主机指纹" });
+
+    await user.click(screen.getByRole("button", { name: /^审计/ }));
+    await screen.findByRole("heading", { name: "审计日志" });
+    const layer = document.querySelector(".workspace-view");
+    expect(layer).not.toBeNull();
+    expect(layer).toHaveAttribute("aria-hidden", "true");
+
+    await user.click(screen.getByRole("button", { name: /^工作区/ }));
+    expect(await screen.findByRole("heading", { name: "确认主机指纹" })).toBeInTheDocument();
   });
 
   it("does not silently fall back to mock when real mode is selected", async () => {

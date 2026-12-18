@@ -1,4 +1,10 @@
-import type { HostConnection, HostDetail, HostInput, HostSummary } from "../../../bindings";
+import type {
+  HostConnection,
+  HostDetail,
+  HostInput,
+  HostSummary,
+  SshConfigImportPreview,
+} from "../../../bindings";
 import { commandError } from "../../errors";
 import { assertKnownFields, clone, id, timestamp, validateInteger } from "./support";
 
@@ -162,6 +168,68 @@ export function createHosts(options: {
        * touches a file: the mock has no filesystem and must not imply one.
        */
       hostsPickKeyFile: async () => "~/.ssh/signet-mock-key",
+
+      /**
+       * v2.1 预览：返回固定样例，不读取任何文件。标签按现有记录去重，
+       * existingHostId 与 real 保持同一判定（host + port + username）。
+       */
+      hostsImportSshConfig: async (): Promise<SshConfigImportPreview> => {
+        const used = new Set([...records.values()].map((record) => record.label.toLowerCase()));
+        const uniqueLabel = (base: string) => {
+          let label = base;
+          let suffix = 2;
+          while (used.has(label.toLowerCase())) {
+            label = `${base} (${suffix})`;
+            suffix += 1;
+          }
+          used.add(label.toLowerCase());
+          return label;
+        };
+        const entry = (
+          alias: string,
+          host: string,
+          port: number,
+          username: string,
+          authKind: "password" | "privateKey",
+          keyPath: string | null,
+          line: number,
+          warnings: SshConfigImportPreview["entries"][number]["warnings"],
+        ) => ({
+          alias,
+          host,
+          port,
+          username,
+          authKind,
+          keyPath,
+          source: "~/.ssh/config",
+          line,
+          suggestedLabel: uniqueLabel(alias),
+          existingHostId: [...records.values()].find((record) =>
+            record.host.toLowerCase() === host.toLowerCase()
+            && record.port === port
+            && record.username === username)?.hostId ?? null,
+          warnings,
+        });
+
+        return {
+          found: true,
+          path: "~/.ssh/config",
+          entries: [
+            entry("mock-web", "mock-web.example", 22, "deploy", "privateKey", "~/.ssh/mock_web", 1, []),
+            entry(
+              "mock-bastion",
+              "bastion.example",
+              2222,
+              "ops",
+              "password",
+              null,
+              6,
+              ["proxyJumpUnsupported"],
+            ),
+          ],
+          warnings: [],
+        };
+      },
     },
   };
 }

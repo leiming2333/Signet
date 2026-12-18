@@ -34,7 +34,10 @@ export type IconName =
   | "file"
   | "folder"
   | "download"
-  | "arrowUp";
+  | "arrowUp"
+  | "minimize"
+  | "maximize"
+  | "restore";
 
 const paths: Record<IconName, string> = {
   host: "M4 5h16v6H4zM4 13h16v6H4zM7.5 8h.01M7.5 16h.01M11 8h6M11 16h6",
@@ -64,6 +67,9 @@ const paths: Record<IconName, string> = {
   folder: "M3.5 6.5h6l2 2h9v10h-17z",
   download: "M12 4v10M8 10l4 4 4-4M5 19h14",
   arrowUp: "M12 19V5M6 11l6-6 6 6",
+  minimize: "M5 12h14",
+  maximize: "M6 6h12v12H6z",
+  restore: "M9 9h9v9H9zM6 15V6h9",
 };
 
 type Props = Omit<SVGProps<SVGSVGElement>, "name"> & {

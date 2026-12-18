@@ -27,8 +27,10 @@ mod migration;
 mod policy;
 mod settings;
 mod ssh;
+mod ssh_config;
 mod storage;
 mod types;
+mod update;
 
 use std::sync::{Arc, Mutex};
 
@@ -174,7 +176,7 @@ impl AppState {
 fn specta_builder() -> Builder<tauri::Wry> {
     debug_assert_eq!(
         commands::ALL_COMMANDS.len(),
-        43,
+        46,
         "IPC surface drifted from contract.md §6.1"
     );
 
@@ -189,6 +191,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::hosts_credentials_status,
             commands::hosts_credentials_clear,
             commands::hosts_pick_key_file,
+            commands::hosts_import_ssh_config,
             commands::transfer_pick_local_file,
             commands::upload_start,
             commands::upload_cancel,
@@ -223,6 +226,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             commands::settings_update_llm,
             commands::settings_test_llm,
             commands::settings_list_models,
+            commands::app_check_update,
+            commands::app_open_release_page,
         ])
         .events(collect_events![
             SessionStatusEvent,

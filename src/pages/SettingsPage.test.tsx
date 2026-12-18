@@ -79,24 +79,22 @@ describe("SettingsPage", () => {
     expect(stored.llm.defaultModel).toBe("signet-mock");
   });
 
-  it("manages a provider's model list and saves it explicitly", async () => {
+  it("removes a non-default model immediately and refuses to remove the default", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
     await screen.findByRole("heading", { name: "设置" });
 
-    const input = screen.getByLabelText("新增模型名");
-    await user.type(input, "my-private-model:latest");
-    await user.click(screen.getByRole("button", { name: "添加" }));
-    expect(screen.getByText("my-private-model:latest")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "保存模型清单" }));
-    expect(await screen.findByText(/模型清单已保存。对话面板/)).toBeInTheDocument();
+    const row = within(screen.getByRole("list", { name: "模型清单" }))
+      .getByText("qwen2.5-coder:7b")
+      .closest("li")!;
+    await user.click(within(row).getByRole("button", { name: "移除" }));
+    expect(await screen.findByText(/已从清单移除/)).toBeInTheDocument();
 
     const stored = await runtime.client.commands.settingsGet();
-    expect(stored.llm.providers[0].models).toContain("my-private-model:latest");
+    expect(stored.llm.providers[0].models).not.toContain("qwen2.5-coder:7b");
   });
 
-  it("imports discovered models only after an explicit import and save", async () => {
+  it("imports discovered models only after probing them, and never drafts a list", async () => {
     const user = userEvent.setup();
     render(<SettingsPage />);
     await screen.findByRole("heading", { name: "设置" });
@@ -112,21 +110,90 @@ describe("SettingsPage", () => {
 
     await user.click(screen.getByRole("button", { name: "从提供方获取模型" }));
     expect(await screen.findByText("提供方模型（3）")).toBeInTheDocument();
-    // Discovery alone changes nothing.
+    // Discovery alone changes nothing and there is no draft "save" step.
     expect(
       (await runtime.client.commands.settingsGet()).llm.providers.find(
         (provider) => provider.label === "备用 Ollama",
       )?.models,
     ).toEqual([]);
+    expect(screen.queryByRole("button", { name: "保存模型清单" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "全部导入" }));
-    await user.click(screen.getByRole("button", { name: "保存模型清单" }));
-    await screen.findByText(/模型清单已保存。对话面板/);
+    expect(await screen.findByText(/已导入 3 个通过自检的模型/)).toBeInTheDocument();
 
     const stored = await runtime.client.commands.settingsGet();
     expect(
       stored.llm.providers.find((provider) => provider.label === "备用 Ollama")?.models,
     ).toEqual(["deepseek-r1:8b", "llama3.1:8b", "qwen2.5-coder:7b"]);
+  });
+
+  it("imports a ticked subset in one batch", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    await startTemplate(user, /^Ollama 本地/);
+    const name = screen.getByLabelText("供应商名称");
+    await user.clear(name);
+    await user.type(name, "备用 Ollama");
+    await user.click(screen.getByRole("button", { name: "保存供应商" }));
+    await screen.findByRole("button", { name: /^备用 Ollama/ });
+
+    await user.click(screen.getByRole("button", { name: "从提供方获取模型" }));
+    await screen.findByText("提供方模型（3）");
+
+    await user.click(screen.getByRole("checkbox", { name: "llama3.1:8b" }));
+    await user.click(screen.getByRole("checkbox", { name: "qwen2.5-coder:7b" }));
+    await user.click(screen.getByRole("button", { name: "导入所选（2）" }));
+
+    expect(await screen.findByText(/已导入 2 个通过自检的模型/)).toBeInTheDocument();
+    const stored = await runtime.client.commands.settingsGet();
+    expect(
+      stored.llm.providers.find((provider) => provider.label === "备用 Ollama")?.models,
+    ).toEqual(["llama3.1:8b", "qwen2.5-coder:7b"]);
+  });
+
+  it("keeps a model out of the list when its self-test fails", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    await startTemplate(user, /^Ollama 本地/);
+    const name = screen.getByLabelText("供应商名称");
+    await user.clear(name);
+    await user.type(name, "备用 Ollama");
+    await user.click(screen.getByRole("button", { name: "保存供应商" }));
+    await screen.findByRole("button", { name: /^备用 Ollama/ });
+
+    await user.click(screen.getByRole("button", { name: "从提供方获取模型" }));
+    await screen.findByText("提供方模型（3）");
+
+    // The provider stops answering after discovery, so every probe fails.
+    runtime.controls?.setFaults({ model: "providerUnavailable" });
+    await user.click(screen.getByRole("button", { name: "全部导入" }));
+
+    expect(await screen.findByText(/已导入 0 个通过自检的模型/)).toBeInTheDocument();
+    const failures = screen.getByRole("list", { name: "自检失败的模型" });
+    expect(within(failures).getAllByText(/providerUnavailable/)).toHaveLength(3);
+
+    const stored = await runtime.client.commands.settingsGet();
+    expect(
+      stored.llm.providers.find((provider) => provider.label === "备用 Ollama")?.models,
+    ).toEqual([]);
+  });
+
+  it("offers no way to add a model when discovery is unavailable", async () => {
+    const user = userEvent.setup();
+    runtime.controls?.setFaults({ model: "providerUnavailable" });
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    await user.click(screen.getByRole("button", { name: "从提供方获取模型" }));
+    expect(await screen.findByText("提供方列表不可用")).toBeInTheDocument();
+    expect(screen.getByText(/因此现在不能添加模型/)).toBeInTheDocument();
+    // No free-text fallback and nothing to tick.
+    expect(screen.queryByLabelText("新增模型名")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
   });
 
   it("submits an API key once, clears the input and never stores the secret", async () => {
@@ -273,5 +340,46 @@ describe("SettingsPage", () => {
     expect(await screen.findByText("不可用")).toBeInTheDocument();
     expect(screen.getByText(/AI 工具执行会被阻止/)).toBeInTheDocument();
     expect(screen.getByText(/手工终端仍可使用/)).toBeInTheDocument();
+  });
+
+  it("checks for updates and reports the build is up to date", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    const panel = within(screen.getByRole("region", { name: "软件更新" }));
+    await user.click(panel.getByRole("button", { name: "检查更新" }));
+    expect(await panel.findByText("已是最新版本。")).toBeInTheDocument();
+    expect(panel.getByText(/0\.3\.2/)).toBeInTheDocument();
+  });
+
+  it("shows a newer release with plain-text notes and opens the release page", async () => {
+    const user = userEvent.setup();
+    runtime.controls?.setFaults({ update: "available" });
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    const panel = within(screen.getByRole("region", { name: "软件更新" }));
+    await user.click(panel.getByRole("button", { name: "检查更新" }));
+    expect(await panel.findByText("0.3.3")).toBeInTheDocument();
+    expect(panel.getByText("Signet v0.3.3")).toBeInTheDocument();
+    expect(panel.getByText(/模拟发布说明/)).toBeInTheDocument();
+
+    await user.click(panel.getByRole("button", { name: "打开发布页" }));
+    // The mock never opens a browser and cannot fail here.
+    expect(panel.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("shows an error instead of up to date when the update check fails", async () => {
+    const user = userEvent.setup();
+    runtime.controls?.setFaults({ update: "unavailable" });
+    render(<SettingsPage />);
+    await screen.findByRole("heading", { name: "设置" });
+
+    const panel = within(screen.getByRole("region", { name: "软件更新" }));
+    await user.click(panel.getByRole("button", { name: "检查更新" }));
+    expect(await panel.findByRole("alert")).toBeInTheDocument();
+    expect(panel.getByText(/错误码：unavailable/)).toBeInTheDocument();
+    expect(panel.queryByText("已是最新版本。")).not.toBeInTheDocument();
   });
 });

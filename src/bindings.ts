@@ -26,6 +26,13 @@ export const commands = {
 	 */
 	hostsPickKeyFile: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("hosts_pick_key_file", undefined, options),
 	/**
+	 *  只读预览 `~/.ssh/config`，返回可导入候选；不写数据库、不建立连接。
+	 * 
+	 *  文件不存在返回 `found: false`；读取失败返回 `internal`，不把路径或
+	 *  系统错误原文带进 webview。私钥只回传路径，内容永不读取。
+	 */
+	hostsImportSshConfig: (options?: InvokeOptions) => __TAURI_INVOKE<SshConfigImportPreview>("hosts_import_ssh_config", undefined, options),
+	/**
 	 *  Opens the native file picker for an upload.
 	 * 
 	 *  Returns an opaque, single-use token plus display metadata. The absolute path
@@ -108,14 +115,15 @@ export const commands = {
 	settingsUpdateProviderModels: (providerId: string, models: string[], options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_provider_models", { providerId, models }, options),
 	settingsUpdateLlm: (input: LlmDefaultInput, options?: InvokeOptions) => __TAURI_INVOKE<AppSettings>("settings_update_llm", { input }, options),
 	/**
-	 *  Model connectivity self-test (`contract.md` §6.6, v2.0).
+	 *  Model connectivity self-test (`contract.md` §6.6, v2.2).
 	 * 
 	 *  Uses the **saved** provider so a test can never run against form values the
-	 *  user has not committed. The optional `model` must already be in that
-	 *  provider's list; without it the saved default (or a single saved model) is
-	 *  used. One minimal request goes through the same provider client as a real
-	 *  run; nothing is persisted, no conversation or audit row is created, and the
-	 *  preview is redacted and capped in `ai::provider::probe`.
+	 *  user has not committed. An explicit `model` only has to be a well-formed name:
+	 *  probing a discovered model before importing it is the point of the command.
+	 *  Without it the saved default (or a single saved model) is used. One minimal
+	 *  request goes through the same provider client as a real run; nothing is
+	 *  persisted, no conversation or audit row is created, and the preview is
+	 *  redacted and capped in `ai::provider::probe`.
 	 */
 	settingsTestLlm: (providerId: string, model: string | null, options?: InvokeOptions) => __TAURI_INVOKE<LlmTestResult>("settings_test_llm", { providerId, model }, options),
 	/**
@@ -128,6 +136,20 @@ export const commands = {
 	 *  exist".
 	 */
 	settingsListModels: (providerId: string, options?: InvokeOptions) => __TAURI_INVOKE<LlmModelCatalog>("settings_list_models", { providerId }, options),
+	/**
+	 *  Checks GitHub Releases for a newer Signet build (`contract.md` §6.9, v2.3).
+	 * 
+	 *  Read-only and fixed-target: queries `leiming2333/Signet` without
+	 *  credentials, returns metadata only, writes no settings or audit record, and
+	 *  never downloads or installs anything. A network failure is reported as an
+	 *  error instead of pretending the build is up to date.
+	 */
+	appCheckUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<AppUpdateInfo>("app_check_update", undefined, options),
+	/**
+	 *  Opens the fixed Signet releases page in the system browser (`contract.md`
+	 *  §6.9, v2.3). The webview cannot pass a URL.
+	 */
+	appOpenReleasePage: (options?: InvokeOptions) => __TAURI_INVOKE<null>("app_open_release_page", undefined, options),
 };
 
 /** Events */
@@ -164,6 +186,36 @@ export type AppSettings = {
 	policyVersion: string,
 	auditKeyStatus: AuditKeyStatus,
 };
+
+/**
+ *  Outcome of one update check against GitHub Releases.
+ * 
+ *  The release notes are plain text taken from the release body, stripped of
+ *  control characters and truncated by the backend; the UI must render them as
+ *  text, never as HTML.
+ */
+export type AppUpdateInfo = {
+	/**  Version of the running build (`CARGO_PKG_VERSION`). */
+	currentVersion: string,
+	status: AppUpdateStatus,
+	/**  Latest release version without a leading `v`; `null` when none exists. */
+	latestVersion: string | null,
+	/**  Release title, truncated to 200 characters. */
+	releaseName: string | null,
+	/**  Release body as plain text, truncated to 4000 characters. */
+	releaseNotes: string | null,
+	/**  Publication time as reported by GitHub (UTC RFC3339). */
+	publishedAt: string | null,
+};
+
+/**  Result category of one update check. */
+export type AppUpdateStatus = 
+/**  The latest published release is not newer than this build. */
+"upToDate" | 
+/**  A newer release exists on GitHub. */
+"updateAvailable" | 
+/**  The repository has no published (non-draft, non-prerelease) release. */
+"noRelease";
 
 /**
  *  A decision submitted by the user. Only an enum is accepted; there is no
@@ -670,6 +722,67 @@ export type SessionSummary = {
 	connectedAt: string,
 	lastError: CommandError | null,
 };
+
+/**  一个可导入的 SSH 配置候选。只含元数据，不含私钥内容或任何秘密。 */
+export type SshConfigImportEntry = {
+	/**  `Host` 中不带通配符的别名。 */
+	alias: string,
+	/**  `HostName`，缺省等于 `alias`。 */
+	host: string,
+	port: number,
+	/**  `User`；缺省时回退本机登录用户名，无法解析时为 `None`。 */
+	username: string | null,
+	authKind: AuthKind,
+	/**  `IdentityFile` 展开后的路径；只回传路径，不读取文件。 */
+	keyPath: string | null,
+	/**  该候选来自哪个配置文件（便于用户核对 Include）。 */
+	source: string,
+	/**  `Host` 指令所在行号。 */
+	line: number,
+	/**  已对现有主机标签去重后的建议名称。 */
+	suggestedLabel: string,
+	/**  已存在同一 `host + port + username` 的主机时，返回其 id。 */
+	existingHostId: string | null,
+	warnings: SshConfigWarning[],
+};
+
+/**  `hosts_import_ssh_config` 的预览结果，不产生任何写入或连接。 */
+export type SshConfigImportPreview = {
+	/**  `~/.ssh/config` 是否存在。文件不存在是正常空态，不是错误。 */
+	found: boolean,
+	/**  只回显读取的路径，不回传文件内容。 */
+	path: string,
+	entries: SshConfigImportEntry[],
+	/**  文件级警告（Include、Match、畸形行）。 */
+	warnings: SshConfigWarning[],
+};
+
+/**  一条 `~/.ssh/config` 导入警告。枚举而不是自由文本，前端才能稳定映射文案。 */
+export type SshConfigWarning = 
+/**  没有 `User`，使用了本机登录用户名。 */
+"missingUserDefaulted" | 
+/**  没有 `User` 且无法解析本机用户名；该候选不能直接导入。 */
+"userUnresolved" | 
+/**  文件包含 `Match` 块，导入只按 `Host` 计算，结果可能不完整。 */
+"matchIgnored" | 
+/**  `Include` 指向 `~/.ssh` 之外，已跳过。 */
+"includeOutsideSshDir" | 
+/**  `Include` 的文件不存在或不可读。 */
+"includeNotFound" | 
+/**  `Include` 的文件存在但读取失败。 */
+"includeUnreadable" | 
+/**  `Include` 使用了通配符或 `~user`，当前版本不展开。 */
+"includeUnsupportedPattern" | 
+/**  `Include` 嵌套超过深度上限。 */
+"includeDepthExceeded" | 
+/**  `Include` 文件数量超过上限。 */
+"includeLimitExceeded" | 
+/**  同一个主机匹配到多把 `IdentityFile`，只取第一把。 */
+"multipleIdentityFiles" | 
+/**  `ProxyJump` / `ProxyCommand` 不在导入支持范围内。 */
+"proxyJumpUnsupported" | 
+/**  行无法解析（例如端口非法），该行被忽略。 */
+"malformedLine";
 
 export type TerminalCloseReason = "remoteEof" | "userDetach" | "connectionLost" | "replaced" | "ackTimeout" | "backendError";
 

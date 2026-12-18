@@ -64,9 +64,9 @@ describe("target contract inventory", () => {
     expect(source).not.toContain("__TAURI_INVOKE__");
   });
 
-  it("covers exactly all 43 bindings commands and all 3 events in mock", () => {
+  it("covers exactly all 46 bindings commands and all 3 events in mock", () => {
     const runtime = createMockRuntime();
-    expect(entries("commands")).toHaveLength(43);
+    expect(entries("commands")).toHaveLength(46);
     expect(Object.keys(runtime.client.commands).sort()).toEqual(entries("commands").map((entry) => entry.name).sort());
     expect(Object.keys(runtime.client.events).sort()).toEqual(entries("events").map((entry) => entry.name).sort());
     for (const handler of Object.values(runtime.client.commands)) expect(typeof handler).toBe("function");
@@ -77,7 +77,7 @@ describe("target contract inventory", () => {
     const contract = readFileSync(resolve(root, "contract.md"), "utf8");
     const rows = [...contract.matchAll(/^\| `([a-z_]+)` \| (.*?) \|/gm)]
       .filter((row) => entries("commands").some((entry) => entry.wireName === row[1]));
-    expect(rows).toHaveLength(43);
+    expect(rows).toHaveLength(46);
     for (const entry of entries("commands")) {
       const row = rows.find((value) => value[1] === entry.wireName)!;
       const expected = [...row[2].matchAll(/`([^`]+)`/g)]
@@ -196,6 +196,10 @@ describe("target contract inventory", () => {
     // `core:event:allow-emit` / `allow-emit-to` (a compromised webview could
     // forge `audit-appended` and `session-status`) and
     // `core:webview:allow-internal-toggle-devtools` (release devtools).
+    //
+    // The windows are undecorated (`decorations: false`), so the custom title
+    // bar needs exactly these window commands and nothing else: drag, minimize,
+    // toggle maximize, close, and read the maximized state to pick its glyph.
     const capability = JSON.parse(
       readFileSync(resolve(root, "src-tauri/capabilities/default.json"), "utf8"),
     ) as { windows: string[]; permissions: string[] };
@@ -203,12 +207,17 @@ describe("target contract inventory", () => {
     expect(capability.permissions).not.toContain("core:default");
     for (const permission of capability.permissions) {
       expect(permission).not.toMatch(/^core:webview/);
-      expect(permission).not.toMatch(/^core:window/);
       expect(permission).not.toMatch(/emit/);
       expect(permission).not.toMatch(/devtools/i);
     }
-    // The three event feeds are the only Tauri surface the frontend consumes.
-    expect(capability.permissions).toContain("core:event:allow-listen");
-    expect(capability.permissions).toContain("core:event:allow-unlisten");
+    expect(capability.permissions).toEqual([
+      "core:event:allow-listen",
+      "core:event:allow-unlisten",
+      "core:window:allow-close",
+      "core:window:allow-is-maximized",
+      "core:window:allow-minimize",
+      "core:window:allow-start-dragging",
+      "core:window:allow-toggle-maximize",
+    ]);
   });
 });

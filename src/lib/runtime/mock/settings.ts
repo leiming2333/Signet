@@ -221,24 +221,24 @@ export function createSettings(faults: () => MockFaults) {
     return { providerId: provider.providerId, model: chosen };
   };
 
-  /** Mirrors `settings::resolve_probe_target` for the self-test. */
+  /**
+   * Mirrors `settings::resolve_probe_target` (v2.2) for the self-test.
+   *
+   * An explicit candidate only has to be a well-formed name, so a discovered
+   * model can be verified before it is imported. Without a candidate the saved
+   * default or the single saved model is used.
+   */
   const resolveProbeModel = (provider: LlmProvider, model: string | null): string => {
     const requested = typeof model === "string" ? model.trim() : "";
-    let candidate: string;
-    if (requested) {
-      candidate = validateModel(requested);
-    } else if (
+    if (requested) return validateModel(requested);
+    if (
       defaultProviderId === provider.providerId &&
       provider.models.includes(defaultModel)
     ) {
-      candidate = defaultModel;
-    } else if (provider.models.length === 1) {
-      candidate = provider.models[0];
-    } else {
-      throw commandError("providerNotConfigured");
+      return defaultModel;
     }
-    if (!provider.models.includes(candidate)) throw invalid("model");
-    return candidate;
+    if (provider.models.length === 1) return provider.models[0];
+    throw commandError("providerNotConfigured");
   };
 
   return {

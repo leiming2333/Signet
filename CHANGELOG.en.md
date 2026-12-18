@@ -6,6 +6,24 @@ This file records notable changes to Signet. The format follows [Keep a Changelo
 
 > The repository currently has a single version line, `0.2.0`, and no release tag yet. `0.1.x` is **SSHAI** before the rename, with identifier `com.sshai.app`.
 
+## [Unreleased]
+
+### Added
+
+- **Software update check (contract v2.3)**: the settings page gains a "Software update" panel that uses `app_check_update` to read the latest stable release of `leiming2333/Signet` on GitHub, shows the current version, latest version and release notes, and offers "Open release page" (`app_open_release_page`) so the user can download and install in the system browser. Scope stops at checking and opening the fixed page: the repository, API URL and releases-page URL are Rust constants, requests carry no credentials, follow no redirects, time out after 10 seconds and cap the body at 512 KiB; drafts/prereleases return `noRelease`; failures return `unavailable` / `timeout` and never fake "up to date". Nothing is downloaded, installed, or written to settings or audit. Command count 44 → 46.
+- **Tabbed workspace**: one tab per host, capped at 8; reconnecting the same host only focuses its existing tab. Tab panels stay mounted, so switching tabs or visiting audit/settings and coming back keeps terminal scrollback, AI streams and pending proposals. Closing a tab closes only its session; closing the last tab returns to the host page. Each tab shows its own state (connecting / awaiting input / connected / disconnected / failed).
+- New `workspaces` store and `WorkspaceView` / `WorkspaceTabs` containers; `WorkspacePanel` gains `active` and `onStatusChange` without changing connection, approval or audit logic.
+- If a tab is closed while its connection is still in flight, `useConnectionFlow` retires the late session or rejects the pending host-key challenge, so no orphan session is left behind.
+
+### Changed
+
+- **Model import is now "probe first, save only what passes" (contract v2.2)**: the settings page has no free-text model entry, no draft list and no "save model list" button. Models can only come from `settings_list_models` discovery and are imported as a ticked subset or all at once; each one is probed with `settings_test_llm` before import, only the ones that pass are written to the saved list (immediately), and failures are listed with their reason. An import can be stopped midway and the models that already passed are still saved. Removing a model is also immediate, and the current default model still cannot be removed.
+- An explicit `settings_test_llm` candidate no longer has to be in the saved list; only the model-name format is validated (1–128 characters, no control characters), so discovery results can be verified before import. `ai_send_message` is unchanged: runs still accept only models in the saved list. When discovery is unavailable (`source: "unavailable"`), the page states that no model can be added instead of claiming "there are no models".
+
+### Documentation
+
+- The PRD moves tabs from non-goals into scope and adds TERM-11 to TERM-14 plus a manual acceptance item; README and AGENTS describe the tab behaviour and store layout.
+
 ## [0.3.2] - 2026-12-07
 
 ### Fixed

@@ -30,6 +30,9 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   // Native file picker for `keyPath`. Returns a path string only; the backend
   // never opens or reads the file (contract v1.6).
   "hostsPickKeyFile",
+  // v2.1: read-only preview of `~/.ssh/config`. The backend reads a fixed path
+  // and returns metadata only; importing still goes through `hostsCreate`.
+  "hostsImportSshConfig",
   // File upload (contract v1.7). The picker returns an opaque token, never a
   // local path; `uploadStart` moves bytes from disk to SFTP inside Rust.
   "transferPickLocalFile",
@@ -79,6 +82,9 @@ const DELIVERED_COMMANDS = new Set<keyof BackendCommands>([
   "aiCancelRun",
   // Approval state machine, native confirmation and conversation-scope grants.
   "approvalDecide",
+  // v2.3: fixed-target update check (GitHub Releases) and fixed release page.
+  "appCheckUpdate",
+  "appOpenReleasePage",
 ]);
 
 /**

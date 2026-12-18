@@ -26,7 +26,7 @@ use crate::types::approval::{ApprovalDecision, ApprovalResult};
 use crate::types::audit::{AuditEntry, AuditPage, AuditQuery, AuditVerification};
 use crate::types::hosts::{
     AuthKind, ConnectionState, CredentialInput, CredentialStatus, HostConnection, HostDetail,
-    HostInput, HostSummary,
+    HostInput, HostSummary, SshConfigImportEntry, SshConfigImportPreview,
 };
 use crate::types::sessions::{
     HostKeyDecision, SessionConnectResult, SessionInfo, SessionState, SessionSummary,
@@ -39,6 +39,7 @@ use crate::types::transfer::{
     DownloadEvent, DownloadInfo, LocalFileSelection, LocalSaveSelection, RemoteDirListing,
     UploadEvent, UploadInfo,
 };
+use crate::types::update::AppUpdateInfo;
 use crate::AppState;
 
 /// Every command registered with Tauri, in contract order.
@@ -55,6 +56,7 @@ pub const ALL_COMMANDS: &[&str] = &[
     "hosts_credentials_status",
     "hosts_credentials_clear",
     "hosts_pick_key_file",
+    "hosts_import_ssh_config",
     "transfer_pick_local_file",
     "upload_start",
     "upload_cancel",
@@ -89,6 +91,8 @@ pub const ALL_COMMANDS: &[&str] = &[
     "settings_update_llm",
     "settings_test_llm",
     "settings_list_models",
+    "app_check_update",
+    "app_open_release_page",
 ];
 
 // --- Hosts (contract §6.2, delivered in P1b) -------------------------------
@@ -573,6 +577,119 @@ pub async fn hosts_pick_key_file(
     .await?;
 
     Ok(picked.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// 用户主目录。只用于读取固定的 `~/.ssh/config`，不接受前端传入路径。
+fn user_home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("USERPROFILE")
+        .filter(|value| !value.is_empty())
+        .or_else(|| std::env::var_os("HOME").filter(|value| !value.is_empty()))
+        .map(std::path::PathBuf::from)
+}
+
+/// 本机登录名，仅作为 SSH 配置缺少 `User` 时的回退值。
+fn local_username() -> Option<String> {
+    ["USERNAME", "USER", "LOGNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn truncate_label(value: &str, max: usize) -> String {
+    let value = value.trim();
+    if value.chars().count() <= max {
+        return value.to_string();
+    }
+    value
+        .chars()
+        .take(max)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
+/// 只读预览 `~/.ssh/config`，返回可导入候选；不写数据库、不建立连接。
+///
+/// 文件不存在返回 `found: false`；读取失败返回 `internal`，不把路径或
+/// 系统错误原文带进 webview。私钥只回传路径，内容永不读取。
+#[tauri::command]
+#[specta::specta]
+pub async fn hosts_import_ssh_config(
+    state: State<'_, AppState>,
+) -> Result<SshConfigImportPreview, CommandError> {
+    let home = user_home_dir()
+        .ok_or_else(|| CommandError::internal("无法定位用户主目录，暂时不能读取 SSH 配置。"))?;
+    let local_user = local_username();
+    let loaded = crate::ssh_config::load(&home, local_user.as_deref())
+        .map_err(|_| CommandError::internal("读取 SSH 配置时出错。"))?;
+
+    let rows = {
+        let connection = database(&state)?;
+        host_store::list(&connection).map_err(storage_error)?
+    };
+
+    let mut labels: std::collections::HashSet<String> =
+        rows.iter().map(|row| row.label.to_lowercase()).collect();
+
+    let entries = loaded
+        .entries
+        .into_iter()
+        .map(|entry| {
+            let existing_host_id = entry.username.as_ref().and_then(|username| {
+                rows.iter()
+                    .find(|row| {
+                        row.host.to_lowercase() == entry.host.to_lowercase()
+                            && row.port == entry.port
+                            && row.username == *username
+                    })
+                    .map(|row| row.host_id.clone())
+            });
+
+            let base = {
+                let candidate = truncate_label(&entry.alias, 64);
+                if candidate.is_empty() {
+                    truncate_label(&entry.host, 64)
+                } else {
+                    candidate
+                }
+            };
+            let base = if base.is_empty() {
+                "导入主机".to_string()
+            } else {
+                base
+            };
+
+            let mut suggested_label = base.clone();
+            let mut suffix = 2;
+            while labels.contains(&suggested_label.to_lowercase()) {
+                suggested_label = format!("{} ({suffix})", truncate_label(&base, 56));
+                suffix += 1;
+            }
+            labels.insert(suggested_label.to_lowercase());
+
+            SshConfigImportEntry {
+                alias: entry.alias,
+                host: entry.host,
+                port: entry.port,
+                username: entry.username,
+                auth_kind: entry.auth_kind,
+                key_path: entry.key_path,
+                source: entry.source,
+                line: entry.line,
+                suggested_label,
+                existing_host_id,
+                warnings: entry.warnings,
+            }
+        })
+        .collect();
+
+    Ok(SshConfigImportPreview {
+        found: loaded.found,
+        path: loaded.path,
+        entries,
+        warnings: loaded.warnings,
+    })
 }
 
 // --- Sessions (contract §6.3, delivered in P1c) ----------------------------
@@ -2613,14 +2730,15 @@ pub async fn settings_update_llm(
 /// Total budget for one self-test request (`contract.md` §6.6).
 const LLM_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Model connectivity self-test (`contract.md` §6.6, v2.0).
+/// Model connectivity self-test (`contract.md` §6.6, v2.2).
 ///
 /// Uses the **saved** provider so a test can never run against form values the
-/// user has not committed. The optional `model` must already be in that
-/// provider's list; without it the saved default (or a single saved model) is
-/// used. One minimal request goes through the same provider client as a real
-/// run; nothing is persisted, no conversation or audit row is created, and the
-/// preview is redacted and capped in `ai::provider::probe`.
+/// user has not committed. An explicit `model` only has to be a well-formed name:
+/// probing a discovered model before importing it is the point of the command.
+/// Without it the saved default (or a single saved model) is used. One minimal
+/// request goes through the same provider client as a real run; nothing is
+/// persisted, no conversation or audit row is created, and the preview is
+/// redacted and capped in `ai::provider::probe`.
 #[tauri::command]
 #[specta::specta]
 pub async fn settings_test_llm(
@@ -2688,6 +2806,41 @@ pub async fn settings_list_models(
     }
 }
 
+/// Checks GitHub Releases for a newer Signet build (`contract.md` §6.9, v2.3).
+///
+/// Read-only and fixed-target: queries `leiming2333/Signet` without
+/// credentials, returns metadata only, writes no settings or audit record, and
+/// never downloads or installs anything. A network failure is reported as an
+/// error instead of pretending the build is up to date.
+#[tauri::command]
+#[specta::specta]
+pub async fn app_check_update() -> Result<AppUpdateInfo, CommandError> {
+    crate::update::check(env!("CARGO_PKG_VERSION"))
+        .await
+        .map_err(|error| match error {
+            crate::update::UpdateError::Timeout => {
+                CommandError::new(ErrorCode::Timeout, "检查更新超时，请检查网络连接后重试。")
+            }
+            crate::update::UpdateError::Unavailable => CommandError::new(
+                ErrorCode::Unavailable,
+                "无法获取 GitHub 上的最新发布信息，请稍后重试。",
+            ),
+        })
+}
+
+/// Opens the fixed Signet releases page in the system browser (`contract.md`
+/// §6.9, v2.3). The webview cannot pass a URL.
+#[tauri::command]
+#[specta::specta]
+pub async fn app_open_release_page() -> Result<(), CommandError> {
+    crate::update::open_release_page().map_err(|_| {
+        CommandError::new(
+            ErrorCode::Unavailable,
+            "无法打开系统浏览器，请手动访问 GitHub 发布页。",
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2700,10 +2853,12 @@ mod tests {
     }
 
     #[test]
-    fn command_surface_matches_contract_v2_0() {
-        // 43 commands, `contract.md` §6.1 (v2.0 replaced the two single-provider
-        // API-key commands with six provider-scoped settings commands).
-        assert_eq!(ALL_COMMANDS.len(), 43);
+    fn command_surface_matches_contract_v2_3() {
+        // 46 commands, `contract.md` §6.1 (v2.3 adds the two fixed-target
+        // update commands; v2.1 added the read-only SSH config import preview;
+        // v2.0 replaced the two single-provider API-key commands with six
+        // provider-scoped settings commands).
+        assert_eq!(ALL_COMMANDS.len(), 46);
 
         let expected = [
             "hosts_list",
@@ -2715,6 +2870,7 @@ mod tests {
             "hosts_credentials_status",
             "hosts_credentials_clear",
             "hosts_pick_key_file",
+            "hosts_import_ssh_config",
             "transfer_pick_local_file",
             "upload_start",
             "upload_cancel",
@@ -2749,6 +2905,8 @@ mod tests {
             "settings_update_llm",
             "settings_test_llm",
             "settings_list_models",
+            "app_check_update",
+            "app_open_release_page",
         ];
         assert_eq!(ALL_COMMANDS, expected);
     }
