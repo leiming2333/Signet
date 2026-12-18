@@ -13,8 +13,8 @@
 
 use std::path::Path;
 
-use aes_gcm::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
+use aes_gcm::aead::{Aead, Generate, KeyInit, Payload};
+use aes_gcm::Aes256Gcm;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use hmac::{Hmac, Mac};
@@ -265,7 +265,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn hmac_hex(key: &[u8; 32], message: &str) -> String {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    // digest 0.11 的 `Mac` 不再继承 `KeyInit`，且它的 `KeyInit` 与本文件里
+    // aead 的 `KeyInit` 同名，因此这里用完全限定路径，避免引入第二个同名 trait。
+    let mut mac =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(message.as_bytes());
     hex(&mac.finalize().into_bytes())
 }
@@ -287,7 +290,7 @@ fn seal_command(
     command: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), AuditError> {
     let cipher = Aes256Gcm::new_from_slice(keys.command_key()).map_err(|_| AuditError::Cipher)?;
-    let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
+    let nonce = <aes_gcm::aead::Nonce<Aes256Gcm>>::generate();
     let aad = format!("{entry_id}:{seq}:{HASH_VERSION}");
     let ciphertext = cipher
         .encrypt(
@@ -317,10 +320,12 @@ fn open_command(
         return false;
     };
     let aad = format!("{entry_id}:{seq}:{HASH_VERSION}");
-    let nonce = Nonce::from_slice(nonce);
+    let Ok(nonce) = <aes_gcm::aead::Nonce<Aes256Gcm>>::try_from(nonce) else {
+        return false;
+    };
     cipher
         .decrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: ciphertext,
                 aad: aad.as_bytes(),

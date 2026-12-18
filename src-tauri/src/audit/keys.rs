@@ -8,8 +8,7 @@
 //! in-memory keys, and a machine without a usable keychain degrades to
 //! `auditKeyUnavailable` instead of fabricating a key on disk.
 
-use aes_gcm::aead::rand_core::RngCore;
-use aes_gcm::aead::OsRng;
+use aes_gcm::aead::Generate;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use hkdf::Hkdf;
@@ -70,8 +69,9 @@ impl AuditKeyProvider for KeyringKeyProvider {
                 Ok(Zeroizing::new(bytes))
             }
             Err(keyring::Error::NoEntry) => {
-                let mut key = Zeroizing::new(vec![0u8; 32]);
-                OsRng.fill_bytes(&mut key);
+                // Still 32 raw bytes from the OS CSPRNG; only the entry point
+                // moved, because aead 0.6 no longer re-exports `OsRng`.
+                let key = Zeroizing::new(<[u8; 32]>::generate().to_vec());
                 entry
                     .set_password(&BASE64.encode(key.as_slice()))
                     .map_err(|_| KeyError)?;
@@ -175,5 +175,32 @@ mod tests {
         let derived = load(&provider).expect("load");
         let direct = AuditKeys::derive(&[9u8; 32]).expect("derive");
         assert_eq!(derived.chain_key(), direct.chain_key());
+    }
+
+    /// Frozen vectors. The HKDF `info` strings and the HMAC domain separators are
+    /// part of every existing audit row, so upgrading sha2 / hkdf / hmac must not
+    /// shift a single derived byte. The expected values were produced by an
+    /// independent HKDF-SHA256 implementation (Python `hmac` / `hashlib`), not by
+    /// this crate, so the test fails if the dependency upgrade changes derivation.
+    #[test]
+    fn derived_keys_match_the_frozen_vectors() {
+        let keys = AuditKeys::derive(&[0x2a; 32]).expect("derive");
+        assert_eq!(
+            hex(keys.chain_key()),
+            "e4037abcb44de3b92bd019432c12c5b9340cb9a0f7d3336dfd47fa0c50a5ac9d"
+        );
+        assert_eq!(
+            hex(keys.command_key()),
+            "e66abf515212d0e50365d008aecb31cab6e801d8228c18e7dce5f2d6e5518096"
+        );
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        let mut output = String::with_capacity(bytes.len() * 2);
+        for byte in bytes {
+            use std::fmt::Write;
+            let _ = write!(output, "{byte:02x}");
+        }
+        output
     }
 }
