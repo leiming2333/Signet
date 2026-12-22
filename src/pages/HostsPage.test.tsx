@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { HostInput, HostSummary } from "../bindings";
+import { commandError } from "../lib/errors";
 import { createMockRuntime, type MockRuntime } from "../lib/runtime/mock";
 import { useHostsStore } from "../stores/hosts";
 import { useRuntimeStore } from "../stores/runtime";
@@ -317,6 +318,123 @@ describe("HostsPage", () => {
     fireEvent.click(confirm);
     await screen.findByRole("heading", { name: "还没有主机" });
     expect(useHostsStore.getState().hosts).toHaveLength(0);
+  });
+
+  /**
+   * Contract v2.1: the preview is read-only and importing still goes through
+   * `hosts_create` with metadata only; the dialog never collects a credential.
+   */
+  it("imports a selected SSH config candidate through hostsCreate with metadata only", async () => {
+    const user = userEvent.setup();
+    const create = vi.spyOn(runtime.client.commands, "hostsCreate");
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+
+    await user.click(screen.getByRole("button", { name: "从 SSH 配置导入" }));
+    const dialog = await screen.findByRole("dialog", { name: "从 SSH 配置导入" });
+    const web = await within(dialog).findByRole("checkbox", { name: "选择 mock-web" });
+    expect(within(dialog).getByText("共 2 条候选，可导入 2 条，已选 0 条。")).toBeInTheDocument();
+    expect(dialog.querySelector('input[type="password"]')).toBeNull();
+
+    await user.click(web);
+    await user.click(within(dialog).getByRole("button", { name: "导入所选（1）" }));
+
+    expect(await within(dialog).findByText("已导入 1 台主机")).toBeInTheDocument();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith({
+      label: "mock-web",
+      host: "mock-web.example",
+      port: 22,
+      username: "deploy",
+      authKind: "privateKey",
+      keyPath: "~/.ssh/mock_web",
+    });
+    // No credential material is part of the create input.
+    expect(Object.keys(create.mock.calls[0][0]).sort()).toEqual(
+      ["authKind", "host", "keyPath", "label", "port", "username"],
+    );
+
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(await screen.findByRole("article", { name: "主机 mock-web" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("blocks candidates whose host already exists and ignores them when selecting all", async () => {
+    const user = userEvent.setup();
+    await runtime.client.commands.hostsCreate({
+      ...baseInput,
+      label: "已有机",
+      host: "mock-web.example",
+      port: 22,
+      username: "deploy",
+    });
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("article", { name: "主机 已有机" });
+
+    await user.click(screen.getByRole("button", { name: "从 SSH 配置导入" }));
+    const dialog = await screen.findByRole("dialog", { name: "从 SSH 配置导入" });
+    const existing = await within(dialog).findByRole("checkbox", { name: "选择 mock-web" });
+    expect(existing).toBeDisabled();
+    expect(
+      within(dialog).getByText("已存在同一主机（地址、端口、用户名相同），不会重复创建。"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("共 2 条候选，可导入 1 条，已选 0 条。")).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "全选可导入" }));
+    expect(within(dialog).getByRole("button", { name: "导入所选（1）" })).toBeEnabled();
+    expect(existing).not.toBeChecked();
+  });
+
+  it("records a failed candidate without stopping the remaining imports", async () => {
+    const user = userEvent.setup();
+    const create = vi
+      .spyOn(runtime.client.commands, "hostsCreate")
+      .mockRejectedValueOnce(commandError("conflict"));
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+
+    await user.click(screen.getByRole("button", { name: "从 SSH 配置导入" }));
+    const dialog = await screen.findByRole("dialog", { name: "从 SSH 配置导入" });
+    await within(dialog).findByRole("checkbox", { name: "选择 mock-web" });
+    await user.click(within(dialog).getByRole("button", { name: "全选可导入" }));
+    await user.click(within(dialog).getByRole("button", { name: "导入所选（2）" }));
+
+    expect(await within(dialog).findByText("已导入 1 台主机")).toBeInTheDocument();
+    const failure = await within(dialog).findByRole("alert");
+    expect(failure).toHaveTextContent("1 条候选未导入");
+    expect(failure).toHaveTextContent("mock-web");
+    expect(failure).toHaveTextContent("conflict");
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenLastCalledWith({
+      label: "mock-bastion",
+      host: "bastion.example",
+      port: 2222,
+      username: "ops",
+      authKind: "password",
+      keyPath: null,
+    });
+
+    await user.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(await screen.findByRole("article", { name: "主机 mock-bastion" })).toBeInTheDocument();
+  });
+
+  it("shows the preview error and recovers on retry", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(runtime.client.commands, "hostsImportSshConfig").mockRejectedValueOnce(
+      commandError("internal"),
+    );
+    render(<HostsPage onOpenWorkspace={onOpenWorkspace} />);
+    await screen.findByRole("heading", { name: "还没有主机" });
+
+    await user.click(screen.getByRole("button", { name: "从 SSH 配置导入" }));
+    const dialog = await screen.findByRole("dialog", { name: "从 SSH 配置导入" });
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("错误码：internal");
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "重新读取" }));
+    expect(await within(dialog).findByRole("checkbox", { name: "选择 mock-web" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("does not write to storage or the console", async () => {

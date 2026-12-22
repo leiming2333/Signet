@@ -37,7 +37,8 @@ export type IconName =
   | "arrowUp"
   | "minimize"
   | "maximize"
-  | "restore";
+  | "restore"
+  | "import";
 
 const paths: Record<IconName, string> = {
   host: "M4 5h16v6H4zM4 13h16v6H4zM7.5 8h.01M7.5 16h.01M11 8h6M11 16h6",
@@ -70,6 +71,7 @@ const paths: Record<IconName, string> = {
   minimize: "M5 12h14",
   maximize: "M6 6h12v12H6z",
   restore: "M9 9h9v9H9zM6 15V6h9",
+  import: "M12 4v10M8 10l4 4 4-4M5 19h14M18 5l3 3-3 3",
 };
 
 type Props = Omit<SVGProps<SVGSVGElement>, "name"> & {

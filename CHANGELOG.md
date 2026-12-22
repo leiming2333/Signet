@@ -4,12 +4,16 @@
 
 本文件记录 Signet 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 当前仓库只有 `0.2.0` 一个版本线，且尚未发布正式 tag。`0.1.x` 是改名前的 **SSHAI**，identifier 为 `com.sshai.app`。
+> `0.1.x` 是改名前的 **SSHAI**（identifier 为 `com.sshai.app`）；`0.2.0` 起为 **Signet**。
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
 ### 新增
 
+- **从 SSH 配置导入（契约 v2.1）**：主机页新增「从 SSH 配置导入」，只读预览 `~/.ssh/config` 中的候选主机（别名、地址、端口、用户名与私钥路径）。`hosts_import_ssh_config` 只读固定路径，`Include` 仅限 `~/.ssh` 子树（深度 ≤ 4、文件数 ≤ 16），不读取私钥内容、不写数据库、不建立连接；文件不存在返回 `found: false`。勾选候选后逐条调用既有 `hosts_create` 写入，标签冲突、字段校验与凭据规则不变；已存在的主机与缺用户名的候选不可导入，单项失败不阻断其余导入。
+- **无边框窗口与自绘标题栏**：窗口去掉系统原生装饰，由 `TitleBar` 自绘标题栏（拖拽、双击最大化、最小化 / 最大化还原 / 关闭）；非 Tauri 环境不渲染该栏。capability 随之收窄到最小集合（事件监听 + 5 个窗口命令）。
 - **软件更新检查（契约 v2.3）**：设置页新增「软件更新」面板，通过 `app_check_update` 读取 GitHub 上 `leiming2333/Signet` 的最新正式发布，显示当前版本、最新版本与发布说明，并提供「打开发布页」（`app_open_release_page`）由用户在系统浏览器中手动下载安装。本次只做检查与打开固定页面：仓库、API 地址与发布页地址都是 Rust 常量，请求不带凭据、不跟随重定向、10 秒超时、响应体上限 512 KiB；草稿/预发布返回 `noRelease`，检查失败返回 `unavailable` / `timeout`，不会伪造「已是最新」。不下载、不安装、不写设置或审计。命令数 44 → 46。
 - **多标签工作区**：一台主机一个标签，上限 8 个；重复连接同一主机只聚焦已有标签。标签面板保持挂载，切换标签或切到审计 / 设置再回来，终端缓冲、AI 流与待决提议都不丢。关闭标签只关闭对应会话，最后一个标签关闭后回到主机页。标签状态（连接中 / 等待确认 / 已连接 / 已断线 / 失败）各自独立显示。
 - 新增 `workspaces` store 与 `WorkspaceView` / `WorkspaceTabs` 容器；`WorkspacePanel` 增加 `active` 与 `onStatusChange`，不改变连接、审批或审计逻辑。

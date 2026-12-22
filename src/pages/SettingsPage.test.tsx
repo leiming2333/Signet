@@ -350,7 +350,7 @@ describe("SettingsPage", () => {
     const panel = within(screen.getByRole("region", { name: "软件更新" }));
     await user.click(panel.getByRole("button", { name: "检查更新" }));
     expect(await panel.findByText("已是最新版本。")).toBeInTheDocument();
-    expect(panel.getByText(/0\.3\.2/)).toBeInTheDocument();
+    expect(panel.getByText(/0\.4\.0/)).toBeInTheDocument();
   });
 
   it("shows a newer release with plain-text notes and opens the release page", async () => {
@@ -361,8 +361,8 @@ describe("SettingsPage", () => {
 
     const panel = within(screen.getByRole("region", { name: "软件更新" }));
     await user.click(panel.getByRole("button", { name: "检查更新" }));
-    expect(await panel.findByText("0.3.3")).toBeInTheDocument();
-    expect(panel.getByText("Signet v0.3.3")).toBeInTheDocument();
+    expect(await panel.findByText("0.4.1")).toBeInTheDocument();
+    expect(panel.getByText("Signet v0.4.1")).toBeInTheDocument();
     expect(panel.getByText(/模拟发布说明/)).toBeInTheDocument();
 
     await user.click(panel.getByRole("button", { name: "打开发布页" }));

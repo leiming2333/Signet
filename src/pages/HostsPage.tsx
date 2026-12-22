@@ -1,11 +1,20 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-import type { HostDetail, HostInput, HostSummary } from "../bindings";
+import type {
+  HostDetail,
+  HostInput,
+  HostSummary,
+  SshConfigImportEntry,
+  SshConfigImportPreview,
+} from "../bindings";
 import ConfirmDialog from "../components/common/ConfirmDialog";
 import Icon from "../components/common/Icon";
 import HostCard from "../components/hosts/HostCard";
 import HostFormDialog from "../components/hosts/HostFormDialog";
-import type { ErrorView } from "../lib/errors";
+import SshConfigImportDialog, {
+  type SshImportReport,
+} from "../components/hosts/SshConfigImportDialog";
+import { toErrorView, type ErrorView } from "../lib/errors";
 import { redactForDisplay } from "../lib/redaction";
 import { useHostsStore } from "../stores/hosts";
 import { useRuntimeStore } from "../stores/runtime";
@@ -68,6 +77,94 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
   const [closeTarget, setCloseTarget] = useState<HostSummary | null>(null);
   const [detailHostId, setDetailHostId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+
+  /** v2.1: read-only preview of `~/.ssh/config`; importing still uses hostsCreate. */
+  const [importOpen, setImportOpen] = useState(false);
+  const [importLoading, setImportLoading] = useState(false);
+  const [importError, setImportError] = useState<ErrorView | null>(null);
+  const [importPreview, setImportPreview] = useState<SshConfigImportPreview | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importReport, setImportReport] = useState<SshImportReport | null>(null);
+  const importToken = useRef(0);
+
+  const loadImportPreview = useCallback(async () => {
+    const client = runtime?.client;
+    if (!client) return;
+    const token = ++importToken.current;
+    setImportLoading(true);
+    setImportError(null);
+    try {
+      const preview = await client.commands.hostsImportSshConfig();
+      if (token !== importToken.current) return;
+      setImportPreview(preview);
+    } catch (reason) {
+      if (token !== importToken.current) return;
+      setImportPreview(null);
+      setImportError(toErrorView(reason));
+    } finally {
+      if (token === importToken.current) setImportLoading(false);
+    }
+  }, [runtime]);
+
+  const openImport = () => {
+    clearError();
+    setImportOpen(true);
+    setImportPreview(null);
+    setImportError(null);
+    setImportReport(null);
+    void loadImportPreview();
+  };
+
+  const closeImport = () => {
+    importToken.current += 1;
+    setImportOpen(false);
+    setImportPreview(null);
+    setImportError(null);
+    setImportReport(null);
+  };
+
+  /**
+   * Imports one selected candidate at a time through the existing `hostsCreate`
+   * command: the backend keeps ownership of label conflicts, validation and the
+   * no-credential rule. A failure is recorded per entry and does not stop the
+   * rest; the preview is refreshed afterwards so remaining entries reflect the
+   * new labels and existing hosts.
+   */
+  const runImport = async (entries: SshConfigImportEntry[]) => {
+    if (!runtime || importing || entries.length === 0) return;
+    setImporting(true);
+    setImportError(null);
+    const imported: string[] = [];
+    const failed: SshImportReport["failed"] = [];
+    try {
+      for (const entry of entries) {
+        if (entry.username === null || entry.existingHostId !== null) continue;
+        const input: HostInput = {
+          label: entry.suggestedLabel,
+          host: entry.host,
+          port: entry.port,
+          username: entry.username,
+          authKind: entry.authKind,
+          keyPath: entry.authKind === "privateKey" ? entry.keyPath : null,
+        };
+        try {
+          const created = await create(input);
+          if (created) imported.push(entry.suggestedLabel);
+          else failed.push({
+            label: entry.suggestedLabel,
+            error: useHostsStore.getState().error ?? toErrorView(null),
+          });
+        } catch (reason) {
+          failed.push({ label: entry.suggestedLabel, error: toErrorView(reason) });
+        }
+      }
+      setImportReport({ imported, failed });
+      if (imported.length > 0) await loadImportPreview();
+      if (failed.length > 0) clearError();
+    } finally {
+      setImporting(false);
+    }
+  };
 
   useEffect(() => {
     if (runtime) void load();
@@ -201,6 +298,15 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
           <span className="page-safety-pill">
             <span aria-hidden="true">●</span> 本地优先 · 安全边界已启用
           </span>
+          <button
+            type="button"
+            className="ghost-button page-action"
+            disabled={!runtimeReady || busy || status === "loading" || importing}
+            onClick={openImport}
+          >
+            <Icon name="import" size={14} />
+            从 SSH 配置导入
+          </button>
           <button type="button" className="primary-button page-action" disabled={!runtimeReady || busy || status === "loading"} onClick={openCreate}>
             <Icon name="plus" size={14} />
             添加主机
@@ -346,6 +452,19 @@ export default function HostsPage({ onOpenWorkspace }: { onOpenWorkspace: (host:
             setEditor(null);
             clearError();
           }}
+        />
+      )}
+
+      {importOpen && (
+        <SshConfigImportDialog
+          preview={importPreview}
+          loading={importLoading}
+          error={importError}
+          importing={importing}
+          report={importReport}
+          onRetry={() => void loadImportPreview()}
+          onClose={closeImport}
+          onImport={(entries) => void runImport(entries)}
         />
       )}
 

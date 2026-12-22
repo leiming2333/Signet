@@ -833,10 +833,17 @@ dialog[open] {
 .confirm-dialog,
 .credential-dialog,
 .host-dialog,
+.ssh-import-dialog,
 .mock-confirmation {
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 48px);
   overflow: auto;
+}
+
+/* The import preview lists several candidates with their facts, so it needs
+   more room than a plain form dialog. */
+.ssh-import-dialog {
+  width: min(760px, calc(100vw - 32px));
 }
 
 /* One padding/grid model for every dialog: the form (or the confirm dialog

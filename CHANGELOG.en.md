@@ -4,12 +4,16 @@
 
 This file records notable changes to Signet. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
-> The repository currently has a single version line, `0.2.0`, and no release tag yet. `0.1.x` is **SSHAI** before the rename, with identifier `com.sshai.app`.
+> `0.1.x` is **SSHAI** before the rename (identifier `com.sshai.app`); `0.2.0` onward is **Signet**.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
 ### Added
 
+- **Import from SSH config (contract v2.1)**: the hosts page gains "Import from SSH config", a read-only preview of candidates in `~/.ssh/config` (alias, address, port, username and private-key path). `hosts_import_ssh_config` reads only the fixed path; `Include` is restricted to the `~/.ssh` subtree (depth ≤ 4, at most 16 files) and neither reads private-key contents nor writes the database or opens a connection; a missing file returns `found: false`. Ticked candidates are created one at a time through the existing `hosts_create`, so label conflicts, field validation and credential rules stay unchanged; hosts that already exist and candidates without a username cannot be imported, and one failed entry does not stop the rest.
+- **Frameless window and custom title bar**: the native window decorations are removed and `TitleBar` draws the title bar itself (drag, double-click maximize, minimize / toggle maximize / close); non-Tauri environments do not render it. The capability is narrowed to a minimal set (event listeners plus five window commands).
 - **Software update check (contract v2.3)**: the settings page gains a "Software update" panel that uses `app_check_update` to read the latest stable release of `leiming2333/Signet` on GitHub, shows the current version, latest version and release notes, and offers "Open release page" (`app_open_release_page`) so the user can download and install in the system browser. Scope stops at checking and opening the fixed page: the repository, API URL and releases-page URL are Rust constants, requests carry no credentials, follow no redirects, time out after 10 seconds and cap the body at 512 KiB; drafts/prereleases return `noRelease`; failures return `unavailable` / `timeout` and never fake "up to date". Nothing is downloaded, installed, or written to settings or audit. Command count 44 → 46.
 - **Tabbed workspace**: one tab per host, capped at 8; reconnecting the same host only focuses its existing tab. Tab panels stay mounted, so switching tabs or visiting audit/settings and coming back keeps terminal scrollback, AI streams and pending proposals. Closing a tab closes only its session; closing the last tab returns to the host page. Each tab shows its own state (connecting / awaiting input / connected / disconnected / failed).
 - New `workspaces` store and `WorkspaceView` / `WorkspaceTabs` containers; `WorkspacePanel` gains `active` and `onStatusChange` without changing connection, approval or audit logic.

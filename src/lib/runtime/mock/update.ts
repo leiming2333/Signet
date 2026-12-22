@@ -3,9 +3,9 @@ import { commandError } from "../../errors";
 import type { MockFaults } from "./faults";
 
 /** Version the mock pretends to be running; mirrors package.json. */
-const CURRENT_VERSION = "0.3.2";
+const CURRENT_VERSION = "0.4.0";
 /** Version returned when the `available` fixture is on. */
-const NEXT_VERSION = "0.3.3";
+const NEXT_VERSION = "0.4.1";
 
 /**
  * In-memory mirror of the v2.3 update check.
