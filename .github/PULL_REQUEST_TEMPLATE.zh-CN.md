@@ -1,7 +1,7 @@
-<!-- 英文版：.github/PULL_REQUEST_TEMPLATE.en.md -->
+<!-- 英文版：.github/PULL_REQUEST_TEMPLATE.md -->
 <!--
 谢谢你的贡献。请如实填写下面每一项。
-不要用「已完成」「没问题」代替说明。详见 CONTRIBUTING.md。
+不要用「已完成」「没问题」代替说明。详见 CONTRIBUTING.zh-CN.md。
 -->
 
 ## 这个 PR 做了什么
@@ -17,7 +17,7 @@
 
 - [ ] 缺陷修复
 - [ ] 新功能
-- [ ] 契约变更（已同步修改 `contract.md` 并重新生成 `src/bindings.ts`）
+- [ ] 契约变更（已同步修改 `contract.zh-CN.md` 并重新生成 `src/bindings.ts`）
 - [ ] 重构（无行为变化）
 - [ ] 文档
 - [ ] 测试
@@ -37,7 +37,7 @@
 - [ ] `cd src-tauri && cargo test --lib`
 - [ ] `cd src-tauri && cargo clippy --all-targets -- -D warnings`
 - [ ] `cd src-tauri && cargo fmt --check`
-- [ ] 手工验收（说明走了哪些 `PRD.md` §11.2 条目）
+- [ ] 手工验收（说明走了哪些 `PRD.zh-CN.md` §11.2 条目）
 
 <!-- 补充说明验证细节，尤其是 mock 全流程与 real 模式差异 -->
 

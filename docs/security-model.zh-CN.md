@@ -1,8 +1,8 @@
 # 安全模型
 
-[English](security-model.en.md)
+[English](security-model.md) · 本文为英文版译文，如有出入以英文版为准。
 
-本文用一页说明 Signet 的安全边界在哪里、为什么这样切。规范原文在 [`PRD.md`](../PRD.md) §7 与 [`contract.md`](../contract.md) §11，本文不替代它们——两者冲突时以规范为准。
+本文用一页说明 Signet 的安全边界在哪里、为什么这样切。规范原文在 [`PRD.zh-CN.md`](../PRD.zh-CN.md) §7 与 [`contract.zh-CN.md`](../contract.zh-CN.md) §11，本文不替代它们——两者冲突时以规范为准。
 
 ## 威胁模型
 
@@ -96,7 +96,7 @@ AI 文本、工具结果、终端输出一律按纯文本渲染，不用 `danger
 
 ## 已知残余风险
 
-见 [`SECURITY.md`](../SECURITY.md) 的「已知的残余风险」与 [`README.md`](../README.md) 的「已知边界」。当前版本尚未消除的主要项：
+见 [`SECURITY.zh-CN.md`](../SECURITY.zh-CN.md) 的「已知的残余风险」与 [`README.zh-CN.md`](../README.zh-CN.md) 的「已知边界」。当前版本尚未消除的主要项：
 
 - 原生确认框的「允许」按钮在合成输入下会被 rfd 视为取消（失败关闭，安全但阻塞自动化验收）
 - MSI 安装后的桌面窗口与 CSP 逐条告警尚未完成人工验收

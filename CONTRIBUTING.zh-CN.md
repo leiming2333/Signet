@@ -1,6 +1,6 @@
 # 贡献指南
 
-[English](CONTRIBUTING.en.md)
+[English](CONTRIBUTING.md) · 本文为英文版译文，如有出入以英文版为准。
 
 感谢你愿意花时间改进 Signet。这是一个**以安全为第一约束**的 SSH 客户端：AI 只能提议，执行权必须留在人手里。因此本仓库对贡献的要求比其他项目更严格一些，请先读完本文件再动手。
 
@@ -8,12 +8,12 @@
 
 按顺序读这四份，它们定义了什么能做、什么不能做：
 
-1. [`PRD.md`](PRD.md) —— 产品行为、安全需求（SEC-01 到 SEC-15）、验收标准
-2. [`contract.md`](contract.md) —— Tauri command、事件、错误码、审批与审计语义
-3. [`AGENTS.md`](AGENTS.md) —— 工程规则、角色边界、安全红线、测试门槛
+1. [`PRD.zh-CN.md`](PRD.zh-CN.md) —— 产品行为、安全需求（SEC-01 到 SEC-15）、验收标准
+2. [`contract.zh-CN.md`](contract.zh-CN.md) —— Tauri command、事件、错误码、审批与审计语义
+3. [`AGENTS.zh-CN.md`](AGENTS.zh-CN.md) —— 工程规则、角色边界、安全红线、测试门槛
 4. [`src/bindings.ts`](src/bindings.ts) —— 生成的 IPC 类型，**禁止手改**
 
-冲突时按 `AGENTS.md` §1 的顺序裁决：安全约束 > `contract.md` 与 Rust 类型 > 前端假设。
+冲突时按 `AGENTS.zh-CN.md` §1 的顺序裁决：安全约束 > `contract.zh-CN.md` 与 Rust 类型 > 前端假设。
 
 ## 环境准备
 
@@ -49,17 +49,17 @@ CI 会跑其中可在 Linux 上执行的子集（见 [`.github/workflows/ci.yml`
 
 `src/bindings.ts` 是 tauri-specta 生成的产物。任何协议面变化都必须按以下顺序，**不允许前端先写死命令名等后端**：
 
-1. 在 `contract.md` 写清新增或修改的 command / 入参 / 返回 / 错误 / 事件
+1. 在 `contract.zh-CN.md` 写清新增或修改的 command / 入参 / 返回 / 错误 / 事件
 2. 在 Rust 侧定义类型与命令，加参数校验、权限检查和测试
 3. `cargo run --bin export_bindings --features export-bindings` 重新生成 `src/bindings.ts`，确认 diff 只含预期变化
 4. 更新 mock adapter（`src/lib/runtime/mock.ts` 与 `src/lib/runtime/mock/`）与契约清单测试（`src/lib/runtime/contract.test.ts`）
 5. 前端消费新 bindings
 
-破坏性变更要提升契约版本，并同步更新 PRD、`AGENTS.md` 状态表与迁移说明。
+破坏性变更要提升契约版本，并同步更新 PRD、`AGENTS.zh-CN.md` 状态表与迁移说明。
 
 ## 安全红线（违反即不接受）
 
-完整清单见 `AGENTS.md` §4。最容易踩的几条：
+完整清单见 `AGENTS.zh-CN.md` §4。最容易踩的几条：
 
 - 不允许裸 `invoke("...")`。只能经过 `src/bindings.ts` 和 `src/lib/runtime/real.ts`
 - 不允许任何形式的前端命令执行，包括叫「预览」「试运行」「只读执行」的
@@ -82,7 +82,7 @@ CI 会跑其中可在 Linux 上执行的子集（见 [`.github/workflows/ci.yml`
 
 ## 测试要求
 
-没有对应测试的功能不算完成。至少覆盖行为本身与失败路径，具体清单见 `AGENTS.md` §7。以下场景改动必须补测试：
+没有对应测试的功能不算完成。至少覆盖行为本身与失败路径，具体清单见 `AGENTS.zh-CN.md` §7。以下场景改动必须补测试：
 
 - 审批决策与 `allowedDecisions` 渲染（高危不出现范围授权按钮）
 - 凭据输入提交后 DOM 值清空，storage 与 console 无秘密
@@ -112,7 +112,7 @@ PR 模板会要求你说明：改了什么、没做什么、怎么验证、剩�
 ## 报告问题
 
 - 普通缺陷与功能建议：[新建 Issue](https://github.com/leiming2333/Signet/issues/new/choose)（请选用对应模板）
-- 安全漏洞：**不要**开公开 Issue，按 [`SECURITY.md`](SECURITY.md) 走私下上报
+- 安全漏洞：**不要**开公开 Issue，按 [`SECURITY.zh-CN.md`](SECURITY.zh-CN.md) 走私下上报
 
 ## 许可证
 

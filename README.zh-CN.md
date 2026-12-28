@@ -1,6 +1,6 @@
 # Signet
 
-[English](README.en.md)
+[English](README.md) · 本文为英文版译文，如有出入以英文版为准。
 
 [![CI](https://github.com/leiming2333/Signet/actions/workflows/ci.yml/badge.svg)](https://github.com/leiming2333/Signet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -16,7 +16,7 @@ Tauri 2 + Rust + React 19 的桌面 SSH 工作区。当前仓库已打通真实�
 
 页面包括 **应用外壳 + 主机元数据页**、**Runtime / Mock 基础模块 + 审批子模块**（独立入口 `/runtime.html`）、**连接后工作区**（主机页点「连接」进入）与**审计页**（只读、哈希链校验）。主机页只管理名称、地址、端口和认证方式，不收集密码、私钥内容或口令。真实模式下主机数据与审计链落盘到本地 SQLite，连接工作区可完成凭据输入（默认仅本次，可保存到系统钥匙串）、未知主机指纹确认、真实 SSH 会话、真实交互终端、SFTP 目录浏览 / 上传 / 下载与 AI 工具提议的逐项审批；传输断开后进入断线态，可手动重连（密钥变化会被硬拒绝，旧提议与范围授权同时作废）。
 
-目标行为和安全约束以 `PRD.md`、`contract.md`、`AGENTS.md` 为准。`src/bindings.ts` 是由 tauri-specta 生成的契约文件，不能手改；生成物存在不代表对应 Rust 业务能力已实现。
+目标行为和安全约束以 `PRD.zh-CN.md`、`contract.zh-CN.md`、`AGENTS.zh-CN.md` 为准。`src/bindings.ts` 是由 tauri-specta 生成的契约文件，不能手改；生成物存在不代表对应 Rust 业务能力已实现。
 
 ## 项目截图
 
@@ -44,7 +44,7 @@ Tauri 2 + Rust + React 19 的桌面 SSH 工作区。当前仓库已打通真实�
 - **秘密不落在前端**。私钥内容永不进入 webview，API Key 只写系统钥匙串、只回读布尔值，凭据默认仅内存。
 - **审计不可静默篡改**。追加-only 表 + HMAC-SHA256 链 + AES-256-GCM 命令密文 + 锚点文件，断链只报警不提供「修复」。
 
-完整边界与已知残余风险见 [`docs/security-model.md`](docs/security-model.md) 与 [`SECURITY.md`](SECURITY.md)。
+完整边界与已知残余风险见 [`docs/security-model.zh-CN.md`](docs/security-model.zh-CN.md) 与 [`SECURITY.zh-CN.md`](SECURITY.zh-CN.md)。
 
 ## 技术栈
 
@@ -305,18 +305,20 @@ Get-Content "$env:LOCALAPPDATA\com.signet.app\startup.log" -Tail 20
 
 | 文档 | 内容 |
 |---|---|
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | 环境准备、提交前必过的检查、契约变更流程、PR 要求 |
-| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | 社区行为准则 |
-| [`SECURITY.md`](SECURITY.md) | 漏洞上报渠道、支持范围、明确属于设计的选择 |
-| [`docs/security-model.md`](docs/security-model.md) | 威胁模型、关键不变量、明确不防的事 |
-| [`CHANGELOG.md`](CHANGELOG.md) | 版本变更记录 |
-| [`AGENTS.md`](AGENTS.md) | 工程规则、角色边界、安全红线、测试门槛 |
-| [`PRD.md`](PRD.md) / [`contract.md`](contract.md) | 产品行为与 IPC 契约（规范原文） |
+| [`CONTRIBUTING.zh-CN.md`](CONTRIBUTING.zh-CN.md) | 环境准备、提交前必过的检查、契约变更流程、PR 要求 |
+| [`CODE_OF_CONDUCT.zh-CN.md`](CODE_OF_CONDUCT.zh-CN.md) | 社区行为准则 |
+| [`SECURITY.zh-CN.md`](SECURITY.zh-CN.md) | 漏洞上报渠道、支持范围、明确属于设计的选择 |
+| [`docs/security-model.zh-CN.md`](docs/security-model.zh-CN.md) | 威胁模型、关键不变量、明确不防的事 |
+| [`CHANGELOG.zh-CN.md`](CHANGELOG.zh-CN.md) | 版本变更记录 |
+| [`AGENTS.zh-CN.md`](AGENTS.zh-CN.md) | 工程规则、角色边界、安全红线、测试门槛 |
+| [`PRD.zh-CN.md`](PRD.zh-CN.md) / [`contract.zh-CN.md`](contract.zh-CN.md) | 产品行为与 IPC 契约（规范原文为英文版） |
 
-开始编码前请先读 `AGENTS.md`——它规定了哪些事不能做，比 README 更严格。
+以上文档的英文版与本文件同级：`README.md`、`PRD.md`、`contract.md`、`AGENTS.md`、`CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md` 与 `docs/security-model.md`。仓库以英文为规范语言；译文与英文不一致时，以英文为准。
+
+开始编码前请先读 `AGENTS.zh-CN.md`——它规定了哪些事不能做，比 README 更严格。
 
 ## 许可证
 
 [MIT](LICENSE) © 2026 Signet contributors
 
-Signet 会保管你的 SSH 凭据并代理 AI 发起的命令提议。**请自行评估后使用**：软件按「现状」提供，不附带任何担保。在生产环境使用前，请至少走一遍 `PRD.md` §11.2 的手工验收清单。
+Signet 会保管你的 SSH 凭据并代理 AI 发起的命令提议。**请自行评估后使用**：软件按「现状」提供，不附带任何担保。在生产环境使用前，请至少走一遍 `PRD.zh-CN.md` §11.2 的手工验收清单。

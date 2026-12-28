@@ -1,0 +1,98 @@
+name: Bug report
+description: Report a reproducible defect
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do **not** use this template for security vulnerabilities. Report those privately per [SECURITY.md](../blob/master/SECURITY.md).
+
+  - type: input
+    id: version
+    attributes:
+      label: Signet version
+      description: The version from package.json or tauri.conf.json
+      placeholder: 0.2.0
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: Windows 11 23H2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Runtime mode
+      options:
+        - mock (default)
+        - real (VITE_BACKEND_MODE=real)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected page
+      multiple: true
+      options:
+        - Hosts page
+        - Workspace · Terminal
+        - Workspace · AI chat
+        - Workspace · Approvals
+        - Workspace · File transfer
+        - Audit page
+        - Settings page
+        - Install / startup / migration
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Add a host ...
+        2. Click connect ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+
+  - type: input
+    id: reproducible
+    attributes:
+      label: Is it reproducible
+      placeholder: Every time / intermittent (about 1 in 3)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and screenshots
+      description: |
+        Startup failures are recorded in %LOCALAPPDATA%\com.signet.app\startup.log.
+        Before submitting, remove passwords, private-key passphrases, API Keys, real host addresses and raw terminal output.
+        If you suspect the content is sensitive, describe the symptom only and never paste the raw text.
+      render: text
+    validations:
+      required: false

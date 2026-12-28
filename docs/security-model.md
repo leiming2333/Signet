@@ -1,8 +1,8 @@
 # Security Model
 
-[中文版](security-model.md)
+[中文版](security-model.zh-CN.md)
 
-This page explains where Signet's security boundary sits and why it is drawn there. The normative text is in [`PRD.md`](../PRD.en.md) §7 and [`contract.md`](../contract.en.md) §11; this page does not replace them, and the specification wins any conflict.
+This page explains where Signet's security boundary sits and why it is drawn there. The normative text is in [`PRD.md`](../PRD.md) §7 and [`contract.md`](../contract.md) §11; this page does not replace them, and the specification wins any conflict.
 
 ## Threat model
 
@@ -98,7 +98,7 @@ AI text, tool results and terminal output are always rendered as plain text: no 
 
 ## Known residual risk
 
-See "Known residual risk" in [`SECURITY.md`](../SECURITY.en.md) and "Known limits" in [`README.md`](../README.en.md). The main items still open in the current version:
+See "Known residual risk" in [`SECURITY.md`](../SECURITY.md) and "Known limits" in [`README.md`](../README.md). The main items still open in the current version:
 
 - The "Allow" button in the native dialog is treated as cancel by rfd under synthetic input (fails closed, safe but blocks automated acceptance)
 - The installed MSI desktop window and the warning-by-warning CSP check have not been manually accepted

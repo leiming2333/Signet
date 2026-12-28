@@ -1,6 +1,6 @@
 # Security Policy
 
-[中文版](SECURITY.md)
+[中文版](SECURITY.zh-CN.md)
 
 Signet is a local desktop SSH client that stores host credentials and brokers command proposals initiated by an AI. Security is the first constraint of this project, and we take any report that bypasses it seriously.
 
@@ -56,7 +56,7 @@ The following are **deliberate design choices**. See `PRD.md` SEC-14 and `contra
 
 ## Security design highlights
 
-The formal invariants are in [`contract.md` §11](contract.en.md) and [`PRD.md` §7](PRD.en.md). The core ones:
+The formal invariants are in [`contract.md` §11](contract.md) and [`PRD.md` §7](PRD.md). The core ones:
 
 - **Execution authority lives in the backend**: the AI can only propose. Policy recomputation, command hash checks, proposal state and the 120-second window, native confirmation, execution and audit all happen in Rust
 - **Fail closed**: if the audit key is unavailable, the native dialog cannot open, or the approval audit write fails, execution is refused instead of "run first and sort it out later"

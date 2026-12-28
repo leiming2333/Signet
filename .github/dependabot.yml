@@ -1,6 +1,6 @@
 version: 2
 updates:
-  # 前端依赖：npm 生态
+  # Frontend dependencies: npm ecosystem
   - package-ecosystem: npm
     directory: /
     schedule:
@@ -27,8 +27,9 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     ignore:
-      # typescript / vite / @vitejs/* 的大版本必须独立验证：TS 5→7（原生编译器
-      # 重写）与 Vite 7→8 混在 build group 里会让 CI 一次红掉，也定位不到回归来源。
+      # Major bumps of typescript / vite / @vitejs/* need their own verification: TS 5→7 (a native
+      # compiler rewrite) and Vite 7→8 mixed into the build group turn CI red at once with no way
+      # to tell which regression caused it.
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
       - dependency-name: vite
@@ -36,7 +37,7 @@ updates:
       - dependency-name: "@vitejs/*"
         update-types: ["version-update:semver-major"]
 
-  # Rust 依赖：审批、审计与 SSH 传输是对版本敏感的路径，单周处理
+  # Rust dependencies: approvals, audit and the SSH transport are version-sensitive, handled weekly
   - package-ecosystem: cargo
     directory: /src-tauri
     schedule:
@@ -45,17 +46,18 @@ updates:
     commit-message:
       prefix: "chore(deps)"
     ignore:
-      # 这些是精确锁定版本（见 Cargo.toml），升级需人工验证契约生成是否兼容，
-      # 不能让自动 PR 直接改动。
+      # These are pinned exactly (see Cargo.toml); an upgrade must be verified by hand against
+      # contract generation, so automated PRs must not touch them.
       - dependency-name: tauri-specta
       - dependency-name: specta
       - dependency-name: specta-typescript
       - dependency-name: specta-serde
-      # russh / russh-sftp 共享同一连接，版本必须匹配。
+      # russh / russh-sftp share the same connection and must stay on matching versions.
       - dependency-name: russh
       - dependency-name: russh-sftp
-      # 审计哈希链与命令加密（contract.md §10）：sha2 / hkdf / hmac / aes-gcm
-      # 共用 digest / aead 的大版本，必须成组人工升级；拆开任何一项都会编译失败。
+      # Audit hash chain and command encryption (contract.md §10): sha2 / hkdf / hmac / aes-gcm
+      # share the digest / aead majors and must be upgraded by hand as a group; splitting any one
+      # of them fails to compile.
       - dependency-name: aes-gcm
         update-types: ["version-update:semver-major"]
       - dependency-name: sha2

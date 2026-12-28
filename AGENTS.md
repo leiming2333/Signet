@@ -1,6 +1,6 @@
 # AGENTS.md
 
-[中文版](AGENTS.md)
+[中文版](AGENTS.zh-CN.md)
 
 This document is written for coding agents working in the Signet repository. Its goal is not to describe an ideal architecture, but to specify what must not be done, where interfaces come from, and what counts as done.
 

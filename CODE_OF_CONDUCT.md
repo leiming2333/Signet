@@ -1,6 +1,6 @@
 # Contributor Code of Conduct
 
-[中文版](CODE_OF_CONDUCT.md)
+[中文版](CODE_OF_CONDUCT.zh-CN.md)
 
 ## Our commitment
 

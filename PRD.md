@@ -1,6 +1,6 @@
 # PRD: Signet AI-Native SSH Client
 
-[中文版](PRD.md)
+[中文版](PRD.zh-CN.md)
 
 - Version: 0.1
 - Date: 2026-11-25

@@ -1,6 +1,6 @@
 # Signet IPC 契约 v2.3
 
-[English](contract.en.md)
+[English](contract.md) · 本文为英文版译文，如有出入以英文版为准。
 
 - 状态：目标契约，Phase 0 基线
 - 契约版本：v2.3（v2.3 新增检查更新与打开发布页两个固定目标命令；v2.2 放宽自检候选模型的校验；v2.1 新增 SSH 配置导入预览命令；v2.0 是破坏性变更：移除 2 个命令、新增 6 个命令、改变 `AppSettings.llm` 的形状；v1.1 为语义澄清，v1.2 为生成器落地修订，v1.3 新增模型自检命令，v1.4 新增审计 outcome 过滤，v1.5 新增会话级模型覆盖与模型列表命令，v1.6 新增私钥文件选择命令，v1.7 新增 SFTP 上传命令与进度通道，v1.8 新增 SFTP 目录浏览与下载命令，v1.9 为产品改名）
@@ -144,7 +144,7 @@
 
 ## 1. 契约地位与变更规则
 
-1. Rust 类型和命令实现是唯一权威。`contract.md` 说明语义，`src/bindings.ts` 说明 TypeScript 形状。
+1. Rust 类型和命令实现是唯一权威。`contract.zh-CN.md` 说明语义，`src/bindings.ts` 说明 TypeScript 形状。
 2. 前端不得自行发明 command、event、错误码或字段。缺接口时先列出需要补充的内容，等 Rust 侧确认。
 3. 契约变更顺序：先改 Rust 类型和实现，再重新生成 bindings，最后改前端。不能先在前端写 `invoke("new_command")`。
 4. tauri-specta 接入后，`src/bindings.ts` 由生成器覆盖，任何人不得手改。生成后如果发现类型不对，改 Rust，不要改生成文件。
@@ -820,7 +820,7 @@ proposalCreated(pending) + proposal 审计
 
 ## 13. 契约测试清单
 
-- 命令清单测试：`contract.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
+- 命令清单测试：`contract.zh-CN.md`、`bindings.ts`、Rust `collect_commands!` 三方的命令名和参数名一致。
 - 生成产物测试：`src/bindings.ts` 首行必须是生成器标记；契约测试直接解析该文件，不允许手写形状混入。
 - 命令面测试：46 个命令全部注册；`real.ts` 的 `DELIVERED_COMMANDS` 与 bindings 命令清单一致；审批 stub 已被真实状态机替换，但任何批准都必须经过原生确认和审批审计。
 - 软件更新：版本号解析与比较覆盖 `v` 前缀、预发布/构建后缀与非法标签；草稿/预发布载荷返回 `noRelease`；非法载荷返回 `unavailable` 而不是「已是最新」；发布说明去除控制字符并截断；更新检查失败不显示「已是最新」。
@@ -864,7 +864,7 @@ proposalCreated(pending) + proposal 审计
 | 软件更新检查（v2.3） | `app_check_update` 查询固定 GitHub 仓库的最新正式发布并比较版本号，只返回元数据；`app_open_release_page` 在系统浏览器打开固定发布页。不下载、不安装、不自动更新，不写设置或审计 | 完成 |
 | 前端 real 门禁与发布安全 | `DELIVERED_COMMANDS` 覆盖全部 46 命令，`REAL_CONTRACT_READY = true`；`tauri.conf.json` 已配置生产 CSP 与独立 `devCsp`；遗留 `api.ts` / `AppPrototype.tsx` / `ConnectPanel.tsx` / `components/TerminalView.tsx` 已删除，裸 `invoke` 扫描无豁免 | 完成 |
 
-契约变更时同步更新这张表和 `AGENTS.md` 的当前状态表。
+契约变更时同步更新这张表和 `AGENTS.zh-CN.md` 的当前状态表。
 
 ### 14.1 Runtime 基础模块限制（2026-11-25）
 
@@ -905,7 +905,7 @@ proposalCreated(pending) + proposal 审计
 
 已完成：
 
-- 契约 v1.2：`contract.md` 记录 7 条 v1.1 语义修订与 6 条 v1.2 生成器修订；`ApprovalResult.confirmedBy` 增加 `conversationScope`。
+- 契约 v1.2：`contract.zh-CN.md` 记录 7 条 v1.1 语义修订与 6 条 v1.2 生成器修订；`ApprovalResult.confirmedBy` 增加 `conversationScope`。
 - Rust：`error.rs` 重写为 42 码闭集枚举 + `{code,message,retryable,details}`；`types/` 八个模块覆盖全部契约类型；`commands.rs` 注册全部 29 个命令，未实现者只返回 `unavailable` / `auditUnavailable`；`lib.rs` 装配 specta builder、事件挂载与 bindings 导出。
 - 原型 `ssh_*` 5 个命令已从注册表移除，`src-tauri/src/legacy/` 仅作迁移参考留在磁盘上、不参与编译（P1c 删除）。
 - 生成物：`src/bindings.ts` 由生成器覆盖（29 命令 / 3 事件 / 42 错误码）。
@@ -1156,7 +1156,7 @@ P2a 交付完成：`audit_list`、`audit_get`、`audit_verify` 从 `auditUnavail
 对话窗口原先只能显示固定提示，用户必须离开工作区到设置页才能改模型。本次在工作区 AI 面板标题栏加入模型选择器，让「下一轮用哪个模型」就地可见可改。
 
 - **无契约变更**：`ai_send_message` 仍然只有 `sessionId` / `text` / `onEvent`，模型由后端在每次发送时从已保存设置解析（`llm_request_config`，契约 §6.4「不缓存配置」）。因此选择器不传模型，而是通过既有 `settings_update_llm` 写回全局设置。`export_bindings` 无 diff。
-- **为什么写回全局设置而不是每会话模型**：每会话模型需要给 `ai_send_message` 增加可选 `model` 字段，属于契约变更（AGENTS.md §5），且与「一次运行的所有工具轮次必须使用同一个模型」的后端语义耦合。当前只做前端选择器，不发明字段。
+- **为什么写回全局设置而不是每会话模型**：每会话模型需要给 `ai_send_message` 增加可选 `model` 字段，属于契约变更（AGENTS.zh-CN.md §5），且与「一次运行的所有工具轮次必须使用同一个模型」的后端语义耦合。当前只做前端选择器，不发明字段。
 - **为什么选择器只管模型名**：`settings_update_llm` 是整组提交（provider / baseUrl / model），所以切换时把已保存的 provider 与 baseUrl 原样回传；界面上不暴露 baseUrl，避免把已有的 API Key 指向另一个端点。provider 与 baseUrl 仍只在设置页修改。
 - **选项来源**：契约没有「列出可用模型」命令，候选是 `src/lib/settings/model-presets.ts` 的客户端建议列表（按当前 provider）+ 已保存的模型名。选择器不联网。
 - **前端行为**：`ChatModelPicker` 是展示组件，只接收 `llm`、`disabled`、`busy` 与回调，不调用 runtime；容器 `WorkspacePanel` 负责 `settings_get` 读取与 `settings_update_llm` 写入，成功后提示「下一轮请求生效」，失败时回读设置以免界面显示被后端拒绝的值。读取失败只让选择器显示「模型未读取」，不影响终端与对话；实际发送时后端仍以 `providerNotConfigured` 失败关闭。
@@ -1359,7 +1359,7 @@ P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的�
 
 真实桌面复核（`target/debug/signet.exe`，WebView2 CDP）：在真实窗口里调用 `plugin:event|listen` / `unlisten` 均成功，`plugin:event|emit` 被拒（`event.emit not allowed. Permissions associated with this command: core:event:allow-emit, core:event:default`）；新建 127.0.0.1 测试主机 → 未知主机挑战 → `trustAndSave` → `connected`，窗口收到 `session-status {state:"connected"}`；`session_close` 后再收到 `{state:"closed", reason:"user"}`。事件监听与投递在收窄后的 capability 下仍然正常。
 
-剩余风险（本轮未处理，见 `AGENTS.md` §2 与 `SECURITY.md`）：mock 与 real 在若干处仍不对称（主机字段校验严宽相反、范围授权复用、`credentialStoreUnavailable` 无 mock 故障开关、mock 写 `execution/executed` 审计）；`useTransfer` 的通道在抽屉卸载时仍不主动 dispose；审计分页 `limit` 的统一不改变 `AuditQuery` 形状，但契约两处文本仍需随实现保持一致。
+剩余风险（本轮未处理，见 `AGENTS.zh-CN.md` §2 与 `SECURITY.zh-CN.md`）：mock 与 real 在若干处仍不对称（主机字段校验严宽相反、范围授权复用、`credentialStoreUnavailable` 无 mock 故障开关、mock 写 `execution/executed` 审计）；`useTransfer` 的通道在抽屉卸载时仍不主动 dispose；审计分页 `limit` 的统一不改变 `AuditQuery` 形状，但契约两处文本仍需随实现保持一致。
 
 ### 14.31 多供应商与模型清单（2026-12-07，v2.0）
 
@@ -1425,5 +1425,4 @@ P4 的实现与 mock 都声称「关闭 / 重连 / 断线会取消该会话的�
 - mock 新增 `src/lib/runtime/mock/update.ts` 与开发故障开关 `update: "none" | "available" | "unavailable"`：默认返回已是最新，`available` 返回可演示的新版本，`unavailable` 抛出 `unavailable` 以便测试失败路径。mock 不联网、不写 storage。
 
 **未做/风险**：不检查、不下载、不安装任何文件；不校验签名；不对 GitHub API 限流做缓存或退避（每次点击都实际请求，未认证请求每 IP 每小时 60 次）；不检查预发布版本；不支持自定义仓库或镜像；发布时间仅原样显示 GitHub 的字段。真实桌面里打开发布页仍需人工确认默认浏览器被正确唤起，以及无网络/限流时的错误提示。
-
 

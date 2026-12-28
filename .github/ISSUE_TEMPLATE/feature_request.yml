@@ -1,0 +1,61 @@
+name: Feature request
+description: Propose a new feature or a behavior change
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, check that the idea is not on the non-goal list in [PRD.md](../blob/master/PRD.md) §4.2.
+
+        The following directions will **not** be accepted, so please do not ask for them:
+        - Any form of frontend command execution (including "preview execution" and "read-only execution")
+        - Settings such as "auto-approve everything", "turn off approvals" or "trust all commands"
+        - Having the frontend cache an "approved" state to reuse an authorization
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem to solve
+      description: Describe the real situation, not only the solution.
+      placeholder: While debugging a production incident, I ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+
+  - type: dropdown
+    id: layer
+    attributes:
+      label: Which layer is involved
+      multiple: true
+      options:
+        - Frontend UI
+        - Rust backend
+        - IPC contract (requires changing contract.md)
+        - Audit / policy
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: security
+    attributes:
+      label: Security impact
+      description: |
+        Does this change touch approvals, credentials, audit, CSP or host key verification?
+        If so, explain why it does not weaken the current security boundary.
+    validations:
+      required: true

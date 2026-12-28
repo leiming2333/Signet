@@ -1,24 +1,24 @@
 name: Release
 
-# 发布由标签触发：推送 v0.3.0 之后，三平台并行打包并上传到同一个 Release。
+# Releases are triggered by tags: pushing v0.3.0 packages three platforms in parallel and uploads them to the same Release.
 on:
   push:
     tags: ["v*"]
 
-# tauri-action 需要创建 Release 并上传产物。
+# tauri-action needs to create the Release and upload artifacts.
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
-  # russh 的 aws-lc-rs 后端在 x86_64 上使用预编译 NASM 对象，避免额外工具链。
+  # russh's aws-lc-rs backend uses prebuilt NASM objects on x86_64, avoiding an extra toolchain.
   AWS_LC_SYS_PREBUILT_NASM: "1"
 
 jobs:
   publish-tauri:
     name: ${{ matrix.name }}
     strategy:
-      # 一个平台失败不应阻止其他平台继续上传。
+      # One failing platform must not stop the others from uploading.
       fail-fast: false
       matrix:
         include:
@@ -39,8 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # Tauri v2 在 Linux 上链接 webkit2gtk 4.1 / GTK / appindicator。
-      - name: 安装 Linux 桌面依赖
+      # Tauri v2 links against webkit2gtk 4.1 / GTK / appindicator on Linux.
+      - name: Install Linux desktop dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
           sudo apt-get update
@@ -69,10 +69,10 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.platform }}-${{ matrix.target }}
 
-      - name: 安装前端依赖
+      - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: 打包并发布
+      - name: Build and publish
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -80,18 +80,18 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Signet ${{ github.ref_name }}
           releaseBody: |
-            Signet ${{ github.ref_name }} 桌面构建。
+            Signet ${{ github.ref_name }} desktop builds.
 
-            - Windows：MSI / NSIS 安装包
-            - Linux：deb / rpm / AppImage
-            - macOS：Universal DMG（arm64 + x64）
+            - Windows: MSI / NSIS installers
+            - Linux: deb / rpm / AppImage
+            - macOS: Universal DMG (arm64 + x64)
 
-            这些产物未做代码签名：Windows SmartScreen 与 macOS Gatekeeper 会提示。
-            macOS 首次打开可在 Finder 中右键 → 打开，或执行：
+            These artifacts are not code-signed: Windows SmartScreen and macOS Gatekeeper will warn.
+            On macOS you can right-click → Open in Finder the first time, or run:
             `xattr -dr com.apple.quarantine /Applications/Signet.app`
 
-            移动端（Android / iOS）不在本次产物内：当前后端依赖桌面原生确认与文件选择，
-            需要单独的移动端适配后再发布。
+            Mobile (Android / iOS) is not part of this build: the backend depends on native desktop
+            confirmation dialogs and file pickers and needs a separate mobile port before shipping.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

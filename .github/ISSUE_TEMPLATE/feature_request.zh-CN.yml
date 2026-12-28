@@ -1,12 +1,12 @@
-name: 功能建议
-description: 提出新功能或行为改进
+name: 功能建议（中文）
+description: 提出新功能或行为改进（中文模板）
 title: "[feat] "
 labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        提交前请先确认：[PRD.md](../blob/master/PRD.md) §4.2 的非目标清单里没有它。
+        提交前请先确认：[PRD.zh-CN.md](../blob/master/PRD.zh-CN.md) §4.2 的非目标清单里没有它。
 
         以下方向**不会被接受**，请不用提：
         - 任何形式的前端命令执行（含「预览执行」「只读执行」）

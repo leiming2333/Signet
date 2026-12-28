@@ -3,7 +3,7 @@
 [![CI](https://github.com/leiming2333/Signet/actions/workflows/ci.yml/badge.svg)](https://github.com/leiming2333/Signet/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-[中文版](README.md)
+[中文版](README.zh-CN.md)
 
 > A local desktop SSH workspace where **the AI can propose, but not execute.** Every command needs a human to approve it.
 
@@ -44,7 +44,7 @@ The point of this project is not "let the AI take over SSH" but the opposite: **
 - **Secrets stay out of the frontend.** Private key contents never enter the webview, the API key only goes to the system keychain and is only read back as a boolean, and credentials stay in memory by default.
 - **The audit log cannot be silently altered.** An append-only table, an HMAC-SHA256 chain, AES-256-GCM command ciphertext and an anchor file. A broken chain raises a warning, and there is no "repair" button.
 
-Full boundaries and known residual risk: [`docs/security-model.md`](docs/security-model.en.md) and [`SECURITY.md`](SECURITY.en.md).
+Full boundaries and known residual risk: [`docs/security-model.md`](docs/security-model.md) and [`SECURITY.md`](SECURITY.md).
 
 ## Stack
 
@@ -305,15 +305,17 @@ The migration logic has tests at two levels:
 
 | Document | Contents |
 |---|---|
-| [`CONTRIBUTING.md`](CONTRIBUTING.en.md) | Environment setup, required checks, contract change process, PR requirements |
-| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.en.md) | Community code of conduct |
-| [`SECURITY.md`](SECURITY.en.md) | Vulnerability reporting channel, supported versions, deliberate design choices |
-| [`docs/security-model.md`](docs/security-model.en.md) | Threat model, key invariants, what is explicitly not defended |
-| [`CHANGELOG.md`](CHANGELOG.en.md) | Release history |
-| [`AGENTS.md`](AGENTS.en.md) | Engineering rules, role boundaries, security red lines, testing gates |
-| [`PRD.md`](PRD.en.md) / [`contract.md`](contract.en.md) | Product behavior and IPC contract (normative source) |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Environment setup, required checks, contract change process, PR requirements |
+| [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) | Community code of conduct |
+| [`SECURITY.md`](SECURITY.md) | Vulnerability reporting channel, supported versions, deliberate design choices |
+| [`docs/security-model.md`](docs/security-model.md) | Threat model, key invariants, what is explicitly not defended |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release history |
+| [`AGENTS.md`](AGENTS.md) | Engineering rules, role boundaries, security red lines, testing gates |
+| [`PRD.md`](PRD.md) / [`contract.md`](contract.md) | Product behavior and IPC contract (normative source) |
 
-Read [`AGENTS.md`](AGENTS.en.md) before writing code. It defines what you must not do, and it is stricter than this README.
+Every document in the table also has a Chinese translation next to it: `README.zh-CN.md`, `PRD.zh-CN.md`, `contract.zh-CN.md`, `AGENTS.zh-CN.md`, `CHANGELOG.zh-CN.md`, `CONTRIBUTING.zh-CN.md`, `SECURITY.zh-CN.md`, `CODE_OF_CONDUCT.zh-CN.md` and `docs/security-model.zh-CN.md`. English is the normative language; if a translation and the English text disagree, the English text wins.
+
+Read [`AGENTS.md`](AGENTS.md) before writing code. It defines what you must not do, and it is stricter than this README.
 
 ## License
 

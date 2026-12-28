@@ -1,6 +1,6 @@
 # AGENTS.md
 
-[English](AGENTS.en.md)
+[English](AGENTS.md) · 本文为英文版译文，如有出入以英文版为准。
 
 本文件写给在 Signet 仓库里工作的编码代理。目标不是描述理想架构，而是规定哪些事不能做、接口从哪里来、做完什么才算完成。
 
@@ -8,15 +8,15 @@
 
 按顺序读：
 
-1. `PRD.md`：产品行为、安全要求、验收标准
-2. `contract.md`：Tauri command、事件、错误码、审批和审计语义
+1. `PRD.zh-CN.md`：产品行为、安全要求、验收标准
+2. `contract.zh-CN.md`：Tauri command、事件、错误码、审批和审计语义
 3. `src/bindings.ts`：TypeScript 类型和调用入口
-4. `README.md`：当前环境、构建命令、已知限制
+4. `README.zh-CN.md`：当前环境、构建命令、已知限制
 
 冲突处理：
 
 1. 安全约束优先于功能便利。
-2. `contract.md` 和 Rust 类型优先于前端假设。
+2. `contract.zh-CN.md` 和 Rust 类型优先于前端假设。
 3. PRD 与契约冲突时，以契约为准处理 IPC，同时把 PRD 的意图反馈给维护者。
 4. 不确定时停下来列问题，不要自行发明 command、事件、字段或错误码。
 
@@ -117,7 +117,7 @@ AI 在 real 模式做**文本对话 + 工具调用**：`ai_send_message` 按 `pr
 9. 不提供“全部自动批准”“关闭审批”“信任所有命令”之类设置。
 10. 不把 AI 文本、工具结果或终端输出塞进 `innerHTML` 或 `dangerouslySetInnerHTML`。不自动打开链接、加载图片或 iframe。
 11. 不把终端标题、OSC 52 剪贴板请求或超链接点击当作可信 UI 动作。粘贴多行内容要确认。
-12. 不手改 `src/bindings.ts` 的生成部分。契约变更先改 Rust 和 `contract.md`。
+12. 不手改 `src/bindings.ts` 的生成部分。契约变更先改 Rust 和 `contract.zh-CN.md`。
 13. 不新增 command、event、错误码或字段而不更新契约。缺接口时先列需求。
 14. 不削弱 CSP、Tauri capability 或 release 构建的 devtools 限制。
 15. 不默认开启遥测、崩溃上报或把上下文发到第三方。远程模型的使用必须在设置页说明。
@@ -125,7 +125,7 @@ AI 在 real 模式做**文本对话 + 工具调用**：`ai_send_message` 按 `pr
 
 ## 5. 契约变更流程
 
-1. 在 `contract.md` 写清新增或修改的 command、入参、返回、错误、事件和阶段。
+1. 在 `contract.zh-CN.md` 写清新增或修改的 command、入参、返回、错误、事件和阶段。
 2. Rust 侧定义类型和命令，加参数校验、权限检查和测试。
 3. 用 tauri-specta 导出 `src/bindings.ts`；确认 diff 只包含预期变化。
 4. 更新 mock adapter 和契约清单测试。
@@ -235,11 +235,11 @@ src/
 
 ### 7.3 手工验收
 
-每个阶段结束至少手工走一遍 `PRD.md` §11.2 的对应条目。Mock 全流程必须在真实后端未启动时也能跑通。
+每个阶段结束至少手工走一遍 `PRD.zh-CN.md` §11.2 的对应条目。Mock 全流程必须在真实后端未启动时也能跑通。
 
 ## 8. 常用命令
 
-以 `README.md` 和 `package.json` 为准。当前仓库：
+以 `README.zh-CN.md` 和 `package.json` 为准。当前仓库：
 
 ```bash
 pnpm install
@@ -269,7 +269,7 @@ cargo fmt --check
 
 一个任务算完成，需要同时满足：
 
-1. 行为符合 `PRD.md` 和 `contract.md`，没有新增未记录的协议面。
+1. 行为符合 `PRD.zh-CN.md` 和 `contract.zh-CN.md`，没有新增未记录的协议面。
 2. 安全红线全部满足，审批、秘密、终端输出、AI 文本四类检查有测试或明确的手工验证记录。
 3. 加载、空、错误、断线四态有实现，不只是 happy path。
 4. 类型检查通过：`pnpm exec tsc --noEmit`，Rust 侧 `cargo check`。

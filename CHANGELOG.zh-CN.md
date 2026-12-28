@@ -1,12 +1,16 @@
 # 更新日志
 
-[English](CHANGELOG.en.md)
+[English](CHANGELOG.md) · 本文为英文版译文，如有出入以英文版为准。
 
 本文件记录 Signet 的显著变更。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
 > `0.1.x` 是改名前的 **SSHAI**（identifier 为 `com.sshai.app`）；`0.2.0` 起为 **Signet**。
 
 ## [Unreleased]
+
+### 变更
+
+- **文档默认语言改为英语**：`README.md`、`PRD.md`、`contract.md`、`AGENTS.md`、`CHANGELOG.md`、`CONTRIBUTING.md`、`SECURITY.md`、`CODE_OF_CONDUCT.md`、`docs/security-model.md` 与 `.github/PULL_REQUEST_TEMPLATE.md` 改以英文书写，中文译文移到对应的 `*.zh-CN.md`，并在每份译文顶部链接回英文原版。GitHub issue 模板与 `config.yml` 也改为英文，中文表单保留为 `.github/ISSUE_TEMPLATE/*.zh-CN.yml`。契约 §14.32（无边框窗口与自绘标题栏）与 §14.33（软件更新检查）已补入英文版，并补齐 v2.1 SSH 配置导入与 v2.2 模型自检的记录，默认契约不再缺少只存在于中文版的内容。
 
 ## [0.4.0] - 2026-12-22
 

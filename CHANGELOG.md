@@ -1,12 +1,16 @@
 # Changelog
 
-[中文版](CHANGELOG.md)
+[中文版](CHANGELOG.zh-CN.md)
 
 This file records notable changes to Signet. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
 > `0.1.x` is **SSHAI** before the rename (identifier `com.sshai.app`); `0.2.0` onward is **Signet**.
 
 ## [Unreleased]
+
+### Changed
+
+- **English documentation is now the default**: `README.md`, `PRD.md`, `contract.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `docs/security-model.md` and `.github/PULL_REQUEST_TEMPLATE.md` are written in English, and the Chinese translations moved to the matching `*.zh-CN.md` files, each linking back to its English original. The GitHub issue templates and `config.yml` are English too, with the Chinese forms kept as `.github/ISSUE_TEMPLATE/*.zh-CN.yml`. Contract §14.32 (frameless window and custom title bar) and §14.33 (software update check) were ported into the English document, and the v2.1 SSH-config import and v2.2 model self-test records were completed there, so the default contract no longer lacks content that only existed in Chinese.
 
 ## [0.4.0] - 2026-12-22
 

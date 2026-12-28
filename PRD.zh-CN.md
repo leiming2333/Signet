@@ -1,13 +1,13 @@
 # PRD：Signet AI 原生 SSH 客户端
 
-[English](PRD.en.md)
+[English](PRD.md) · 本文为英文版译文，如有出入以英文版为准。
 
 - 版本：0.1
 - 日期：2026-11-25
 - 状态：目标方案，Phase 0 基线
-- 相关文档：`contract.md`、`AGENTS.md`、`src/bindings.ts`
+- 相关文档：`contract.zh-CN.md`、`AGENTS.zh-CN.md`、`src/bindings.ts`
 
-本文描述目标产品，不代表当前代码已经具备这些能力。当前实现状态见 `AGENTS.md` 的状态表。
+本文描述目标产品，不代表当前代码已经具备这些能力。当前实现状态见 `AGENTS.zh-CN.md` 的状态表。
 
 ## 1. 产品定义
 

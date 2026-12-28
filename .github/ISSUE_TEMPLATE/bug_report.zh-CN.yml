@@ -1,12 +1,12 @@
-name: Bug 报告
-description: 报告一个可复现的缺陷
+name: Bug 报告（中文）
+description: 报告一个可复现的缺陷（中文模板）
 title: "[bug] "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        安全漏洞**不要**用这个模板，请按 [SECURITY.md](../blob/master/SECURITY.md) 走私密上报。
+        安全漏洞**不要**用这个模板，请按 [SECURITY.zh-CN.md](../blob/master/SECURITY.zh-CN.md) 走私密上报。
 
   - type: input
     id: version

@@ -1,4 +1,4 @@
-<!-- Chinese version: .github/PULL_REQUEST_TEMPLATE.md -->
+<!-- Chinese version: .github/PULL_REQUEST_TEMPLATE.zh-CN.md -->
 <!--
 Thanks for your contribution. Please fill in every item honestly.
 Do not replace explanations with "done" or "no problems". See CONTRIBUTING.md.

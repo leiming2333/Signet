@@ -1,6 +1,6 @@
 # Contributing
 
-[中文版](CONTRIBUTING.md)
+[中文版](CONTRIBUTING.zh-CN.md)
 
 Thanks for taking the time to improve Signet. This is an SSH client where **security is the first constraint**: the AI can only propose, and execution authority stays with the human. That makes the bar for contributions higher than in most projects, so please read this file before you start.
 
@@ -8,9 +8,9 @@ Thanks for taking the time to improve Signet. This is an SSH client where **secu
 
 Read these four in order. They define what you may and may not do:
 
-1. [`PRD.md`](PRD.en.md): product behavior, security requirements (SEC-01 through SEC-15), acceptance criteria
-2. [`contract.md`](contract.en.md): Tauri commands, events, error codes, approval and audit semantics
-3. [`AGENTS.md`](AGENTS.en.md): engineering rules, role boundaries, security red lines, testing gates
+1. [`PRD.md`](PRD.md): product behavior, security requirements (SEC-01 through SEC-15), acceptance criteria
+2. [`contract.md`](contract.md): Tauri commands, events, error codes, approval and audit semantics
+3. [`AGENTS.md`](AGENTS.md): engineering rules, role boundaries, security red lines, testing gates
 4. [`src/bindings.ts`](src/bindings.ts): generated IPC types, **do not edit by hand**
 
 When they conflict, `AGENTS.md` §1 sets the order: security constraints > `contract.md` and Rust types > frontend assumptions.
@@ -112,7 +112,7 @@ The PR template asks what changed, what did not, how you verified it and what ri
 ## Reporting issues
 
 - Regular bugs and feature requests: [open an issue](https://github.com/leiming2333/Signet/issues/new/choose) using the matching template
-- Security vulnerabilities: **do not** open a public issue; report privately per [`SECURITY.md`](SECURITY.en.md)
+- Security vulnerabilities: **do not** open a public issue; report privately per [`SECURITY.md`](SECURITY.md)
 
 ## License
 

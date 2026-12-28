@@ -1,18 +1,18 @@
 # CODEOWNERS
 #
-# 单人维护：当前所有者为 @leiming2333；后续增加评审人时按路径追加。
-# 涉及安全语义的路径单独列出，方便后续增加评审人。
+# Single maintainer: the current owner is @leiming2333; add reviewers per path later.
+# Security-relevant paths are listed separately so reviewers can be added later.
 
 *                                   @leiming2333
 
-# 安全关键路径：审批、策略、审计、凭据、密钥派生
+# Security-critical paths: approval, policy, audit, credentials, key derivation
 /src-tauri/src/approval/            @leiming2333
 /src-tauri/src/policy/              @leiming2333
 /src-tauri/src/audit/               @leiming2333
 /src-tauri/src/credentials/         @leiming2333
 /src-tauri/src/migration.rs         @leiming2333
 
-# 表单与协议面：改动需要契约先行
+# Forms and protocol surface: changes require the contract first
 /contract.md                        @leiming2333
 /src/bindings.ts                    @leiming2333
 /src-tauri/tauri.conf.json          @leiming2333
